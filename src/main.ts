@@ -42,7 +42,8 @@ function header() {
   const name = session?.user.user_metadata?.full_name || session?.user.user_metadata?.name;
   $('#who').innerHTML = session
     ? `${admin ? '<a href="#admin">Admin</a>' : ''}<span>${esc(name)}</span><button class="link" id="out">Log out</button>`
-    : '';
+    : '<button class="link" id="hli">Log in with Discord</button>';
+  const hl = document.getElementById('hli'); if (hl) hl.onclick = login;
   const o = document.getElementById('out'); if (o) o.onclick = async () => { await sb.auth.signOut(); location.reload(); };
 }
 
