@@ -1,0 +1,100 @@
+-- Year-end awards schema. Paste the whole file into Supabase > SQL Editor and run it once.
+
+create table settings (
+  id int primary key default 1 check (id = 1),
+  phase text not null default 'closed' check (phase in ('closed','nominate','vote','results')),
+  year int not null default 2026
+);
+insert into settings default values;
+
+create table admins (user_id uuid primary key references auth.users on delete cascade);
+
+create table categories (
+  id text primary key,
+  name text not null,
+  sort int not null default 0,
+  image_url text
+);
+insert into categories (id, name, sort) values
+  ('game','Game of the Year',1), ('movie','Movie of the Year',2), ('tv','Series of the Year',3),
+  ('anime','Anime of the Year',4), ('album','Album of the Year',5), ('manga','Manga of the Year',6);
+
+-- No column records who nominated an entry.
+create table entries (
+  id bigint generated always as identity primary key,
+  category_id text not null references categories on delete cascade,
+  title text not null check (char_length(trim(title)) between 1 and 80),
+  hidden boolean not null default false,
+  merged_into bigint references entries on delete set null
+);
+create unique index entries_unique_title on entries (category_id, lower(trim(title)));
+
+-- Who has voted. Deliberately has no link to ballots and no timestamp.
+create table voters (user_id uuid primary key references auth.users on delete cascade);
+
+-- Ballots. Deliberately have no user id and no timestamp.
+create table ballots (
+  id uuid primary key default gen_random_uuid(),
+  results jsonb not null  -- [{"w": winner_entry_id, "l": loser_entry_id}, ...]
+);
+
+create function is_admin() returns boolean language sql stable security definer set search_path = public as
+$$ select exists (select 1 from admins where user_id = auth.uid()) $$;
+
+create function phase() returns text language sql stable security definer set search_path = public as
+$$ select phase from settings where id = 1 $$;
+
+alter table settings enable row level security;
+alter table admins enable row level security;
+alter table categories enable row level security;
+alter table entries enable row level security;
+alter table voters enable row level security;
+alter table ballots enable row level security;
+
+create policy "read settings" on settings for select using (true);
+create policy "admin settings" on settings for update using (is_admin());
+
+create policy "see own admin row" on admins for select using (user_id = auth.uid());
+
+create policy "read categories" on categories for select using (true);
+create policy "admin categories" on categories for all using (is_admin()) with check (is_admin());
+
+create policy "read entries" on entries for select using (not hidden or is_admin());
+create policy "nominate" on entries for insert to authenticated
+  with check (phase() = 'nominate' and not hidden and merged_into is null);
+create policy "admin entries" on entries for update using (is_admin()) with check (is_admin());
+create policy "admin delete entries" on entries for delete using (is_admin());
+
+create policy "see own vote flag" on voters for select using (user_id = auth.uid());
+-- ballots: no policies, so nobody can read them directly; use get_matchups().
+
+-- Records the vote flag and the anonymous ballot together. A second call fails.
+create function submit_ballot(results jsonb) returns void language plpgsql security definer set search_path = public as $$
+declare r jsonb;
+begin
+  if auth.uid() is null then raise exception 'Not logged in'; end if;
+  if phase() <> 'vote' then raise exception 'Voting is not open'; end if;
+  if jsonb_typeof(results) <> 'array' or jsonb_array_length(results) > 500 then raise exception 'Bad ballot'; end if;
+  for r in select * from jsonb_array_elements(results) loop
+    if not exists (
+      select 1 from entries w join entries l on l.category_id = w.category_id
+      where w.id = (r->>'w')::bigint and l.id = (r->>'l')::bigint and w.id <> l.id
+        and not w.hidden and not l.hidden and w.merged_into is null and l.merged_into is null
+    ) then raise exception 'Bad matchup'; end if;
+  end loop;
+  insert into voters (user_id) values (auth.uid());  -- fails if already voted
+  insert into ballots (results) values (results);
+end $$;
+
+-- Every matchup from every ballot, with no ballot ids. Admin any time; everyone once results are out.
+create function get_matchups() returns table (w bigint, l bigint) language sql stable security definer set search_path = public as $$
+  select (m->>'w')::bigint, (m->>'l')::bigint
+  from ballots, jsonb_array_elements(results) m
+  where is_admin() or phase() = 'results'
+$$;
+
+create function voter_count() returns int language sql stable security definer set search_path = public as
+$$ select count(*)::int from voters $$;
+
+revoke execute on function submit_ballot(jsonb) from public, anon;
+grant execute on function submit_ballot(jsonb) to authenticated;

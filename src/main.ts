@@ -1,0 +1,223 @@
+import { createClient, type Session } from '@supabase/supabase-js';
+import './style.css';
+import { rank } from './rank';
+
+type Phase = 'closed' | 'nominate' | 'vote' | 'results';
+type Cat = { id: string; name: string; sort: number; image_url: string | null };
+type Entry = { id: number; category_id: string; title: string; hidden: boolean; merged_into: number | null };
+type Match = { w: number; l: number };
+
+const sb = createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY, { auth: { flowType: 'pkce' } });
+const $ = (s: string) => document.querySelector(s) as HTMLElement;
+const app = $('#app');
+const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+const shuffle = <T>(a: T[]) => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+
+let session: Session | null = null, admin = false, voted = false;
+let phase: Phase = 'closed', year = 2026, cats: Cat[] = [], entries: Entry[] = [];
+
+const live = (c: string) => entries.filter(e => e.category_id === c && !e.hidden && e.merged_into == null);
+const byId = (id: number) => entries.find(e => e.id === id);
+const root = (id: number): number => { let e = byId(id), g = 0; while (e?.merged_into != null && g++ < 20) e = byId(e.merged_into); return e?.id ?? id; };
+
+async function load() {
+  const [{ data: s }, { data: c }, { data: e }] = await Promise.all([
+    sb.from('settings').select('phase,year').single(),
+    sb.from('categories').select('*').order('sort'),
+    sb.from('entries').select('*').order('title'),
+  ]);
+  phase = s?.phase ?? 'closed'; year = s?.year ?? 2026; cats = c ?? []; entries = e ?? [];
+  if (session) {
+    const [{ data: a }, { data: v }] = await Promise.all([
+      sb.from('admins').select('user_id').eq('user_id', session.user.id).maybeSingle(),
+      sb.from('voters').select('user_id').eq('user_id', session.user.id).maybeSingle(),
+    ]);
+    admin = !!a; voted = !!v;
+  }
+  $('#title').textContent = `The ${year} Awards`;
+  document.title = `The ${year} Awards`;
+}
+
+function header() {
+  const name = session?.user.user_metadata?.full_name || session?.user.user_metadata?.name;
+  $('#who').innerHTML = session
+    ? `${admin ? '<a href="#admin">Admin</a>' : ''}<span>${esc(name)}</span><button class="link" id="out">Log out</button>`
+    : '';
+  const o = document.getElementById('out'); if (o) o.onclick = async () => { await sb.auth.signOut(); location.reload(); };
+}
+
+const login = () => sb.auth.signInWithOAuth({ provider: 'discord', options: { redirectTo: location.origin + location.pathname } });
+function loginCard(what: string) {
+  app.innerHTML = `<section class="hero"><h1>The ${year} Awards</h1><p>${what}</p>
+    <button class="gold" id="li">Log in with Discord</button>
+    <p class="muted small">Login is only used to make sure everyone votes once. Your ballot is stored with no link to your account, so nobody can see who voted for what.</p></section>`;
+  $('#li').onclick = login;
+}
+
+/* ---------- nominations ---------- */
+function nominate() {
+  if (!session) return loginCard('Nominations are open. Add your favourite releases of the year.');
+  app.innerHTML = `<section class="hero"><h1>Nominations are open</h1><p>Add anything <b>released in ${year}</b> that deserves a shot. Everything here goes into the head-to-head vote, so check the list before adding to avoid duplicates.</p></section>
+    <div class="grid">${cats.map(c => `<section class="card" data-c="${esc(c.id)}"><h2>${esc(c.name)}</h2>
+      <ul class="list">${live(c.id).map(e => `<li>${esc(e.title)}</li>`).join('') || '<li class="muted">No nominees yet</li>'}</ul>
+      <form><input maxlength="80" placeholder="Add a nominee" list="dl-${esc(c.id)}" required><button class="gold">Add</button></form>
+      <datalist id="dl-${esc(c.id)}">${live(c.id).map(e => `<option value="${esc(e.title)}">`).join('')}</datalist></section>`).join('')}</div>`;
+  app.querySelectorAll<HTMLElement>('.card').forEach(card => {
+    const f = card.querySelector('form')!, inp = f.querySelector('input')!;
+    f.onsubmit = async ev => {
+      ev.preventDefault();
+      const title = inp.value.trim().replace(/\s+/g, ' '); if (!title) return;
+      const { error } = await sb.from('entries').insert({ category_id: card.dataset.c, title });
+      if (error && error.code !== '23505') return alert(error.message);
+      await load(); nominate();
+    };
+  });
+}
+
+/* ---------- voting ---------- */
+type CatRun = { round: number[]; next: number[]; i: number; done: boolean };
+type VoteState = { ci: number; runs: Record<string, CatRun>; res: Match[] };
+const vKey = () => `aw-vote-${session?.user.id}`;
+let V: VoteState;
+
+function startRun(c: string): CatRun { const ids = shuffle(live(c).map(e => e.id)); return { round: ids, next: [], i: 0, done: ids.length < 2 }; }
+function advance(r: CatRun, winner: number) {
+  r.next.push(winner); r.i += 2;
+  if (r.i === r.round.length - 1) { r.next.push(r.round[r.i]); r.i++; } // odd one out gets a bye
+  if (r.i >= r.round.length) { if (r.next.length < 2) r.done = true; else { r.round = shuffle(r.next); r.next = []; r.i = 0; } }
+}
+const roundName = (n: number) => n === 2 ? 'Final' : n <= 4 ? 'Semi-final' : n <= 8 ? 'Quarter-final' : `Round of ${n}`;
+
+function vote() {
+  if (!session) return loginCard('Voting is open. Pick your favourites in quick head-to-head matchups.');
+  if (voted) return void (app.innerHTML = `<section class="hero"><h1>Your ballot is in</h1><p>Thanks for voting. Winners are revealed after the new year.</p></section>`);
+  try { V = JSON.parse(localStorage.getItem(vKey()) || 'null'); } catch { V = null as any; }
+  if (!V) V = { ci: 0, runs: {}, res: [] };
+  const vc = cats.filter(c => live(c.id).length >= 2);
+  const save = () => { try { localStorage.setItem(vKey(), JSON.stringify(V)); } catch { /* ignore */ } };
+  const draw = () => {
+    const c = vc[V.ci];
+    if (!c) {
+      app.innerHTML = `<section class="hero"><h1>All done</h1><p>You made ${V.res.length} picks across ${vc.length} categories. Submit to lock in your ballot. You can't change it afterwards.</p>
+        <div class="row"><button class="gold" id="sub">Submit my ballot</button><button class="ghost" id="redo">Start over</button></div></section>`;
+      $('#sub').onclick = async () => {
+        ($('#sub') as HTMLButtonElement).disabled = true;
+        const { error } = await sb.rpc('submit_ballot', { results: V.res });
+        if (error) { alert(error.message); ($('#sub') as HTMLButtonElement).disabled = false; return; }
+        localStorage.removeItem(vKey()); voted = true; vote();
+      };
+      $('#redo').onclick = () => { V = { ci: 0, runs: {}, res: [] }; save(); draw(); };
+      return;
+    }
+    const r = V.runs[c.id] ??= startRun(c.id);
+    if (r.done || r.round.length < 2) { r.done = true; V.ci++; save(); return draw(); }
+    const a = byId(r.round[r.i])!, b = byId(r.round[r.i + 1])!;
+    app.innerHTML = `<section class="vote">
+      <p class="muted">Category ${V.ci + 1} of ${vc.length} · ${roundName(r.round.length)}</p>
+      <h1>${esc(c.name)}</h1>
+      <div class="vs"><button class="pick" data-w="${a.id}" data-l="${b.id}">${esc(a.title)}</button><span>vs</span><button class="pick" data-w="${b.id}" data-l="${a.id}">${esc(b.title)}</button></div>
+      <div class="row"><button class="ghost" id="idk">Can't decide</button><button class="ghost" id="skip">Skip category</button></div></section>`;
+    app.querySelectorAll<HTMLButtonElement>('.pick').forEach(btn => btn.onclick = () => {
+      const w = +btn.dataset.w!, l = +btn.dataset.l!; V.res.push({ w, l }); advance(r, w); save(); draw();
+    });
+    $('#idk').onclick = () => { advance(r, Math.random() < .5 ? a.id : b.id); save(); draw(); };
+    $('#skip').onclick = () => { r.done = true; save(); draw(); };
+  };
+  draw();
+}
+
+/* ---------- results ---------- */
+async function ranked() {
+  const { data, error } = await sb.rpc('get_matchups');
+  if (error) throw error;
+  const m = (data as Match[]).map(x => ({ w: root(x.w), l: root(x.l) }));
+  return cats.map(c => ({ cat: c, list: rank(live(c.id).map(e => e.id), m).map(x => ({ ...x, title: byId(x.id)!.title })) }));
+}
+async function results() {
+  const R = await ranked();
+  app.innerHTML = `<section class="hero"><h1>The winners</h1><p>Full rankings from every head-to-head matchup.</p></section>
+    <div class="grid">${R.map(({ cat, list }) => `<section class="card"><h2>${esc(cat.name)}</h2>
+      <ol class="rank">${list.map(x => `<li><span>${esc(x.title)}</span><small>${x.wins}–${x.losses}</small></li>`).join('')}</ol></section>`).join('')}</div>`;
+}
+
+/* ---------- admin ---------- */
+async function adminView() {
+  if (!admin) { app.innerHTML = '<p>Admins only.</p>'; return; }
+  const { data: n } = await sb.rpc('voter_count');
+  const phases: [Phase, string][] = [['closed', 'Closed'], ['nominate', 'Nominations'], ['vote', 'Voting'], ['results', 'Results']];
+  app.innerHTML = `<section class="hero"><h1>Admin</h1>
+    <div class="row">${phases.map(([p, l]) => `<button class="${p === phase ? 'gold' : 'ghost'}" data-p="${p}">${l}</button>`).join('')}</div>
+    <p class="muted">Current phase: <b>${phase}</b> · ${n ?? 0} ballots submitted · <a href="#present">Open presenter</a></p>
+    <p class="muted small">Tidy entries before you switch to Voting: the list people vote on is what's live at that moment.</p></section>
+    <div class="grid">${cats.map(c => {
+      const all = entries.filter(e => e.category_id === c.id);
+      return `<section class="card"><h2>${esc(c.name)}</h2><ul class="list adm">${all.map(e => `<li class="${e.hidden || e.merged_into ? 'off' : ''}">
+        <span>${esc(e.title)}${e.merged_into ? ` <small>→ ${esc(byId(e.merged_into)?.title)}</small>` : ''}${e.hidden ? ' <small>hidden</small>' : ''}</span>
+        <button class="link" data-a="ren" data-id="${e.id}">Rename</button>
+        <button class="link" data-a="hide" data-id="${e.id}">${e.hidden ? 'Unhide' : 'Hide'}</button>
+        ${e.merged_into ? `<button class="link" data-a="unmerge" data-id="${e.id}">Unmerge</button>` : `<select data-a="merge" data-id="${e.id}" aria-label="Merge into"><option value="">Merge into…</option>${all.filter(o => o.id !== e.id && !o.merged_into).map(o => `<option value="${o.id}">${esc(o.title)}</option>`).join('')}</select>`}
+      </li>`).join('') || '<li class="muted">No entries</li>'}</ul>
+      <form data-c="${esc(c.id)}"><input maxlength="80" placeholder="Add entry" required><button class="gold">Add</button></form></section>`;
+    }).join('')}</div>`;
+  const redo = async (p: PromiseLike<{ error: any }>) => { const { error } = await p; if (error) alert(error.message); await load(); adminView(); };
+  app.querySelectorAll<HTMLButtonElement>('[data-p]').forEach(b => b.onclick = () => {
+    if (b.dataset.p === 'vote' && !confirm('Start voting? Nominations close and the list freezes.')) return;
+    redo(sb.from('settings').update({ phase: b.dataset.p }).eq('id', 1));
+  });
+  app.querySelectorAll<HTMLElement>('[data-a]').forEach(el => {
+    const id = +el.dataset.id!, e = byId(id)!;
+    if (el.dataset.a === 'merge') return void ((el as HTMLSelectElement).onchange = () => {
+      const t = +(el as HTMLSelectElement).value; if (t) redo(sb.from('entries').update({ merged_into: t }).eq('id', id));
+    });
+    el.onclick = () => {
+      if (el.dataset.a === 'ren') { const t = prompt('New title', e.title)?.trim(); if (t) redo(sb.from('entries').update({ title: t }).eq('id', id)); }
+      if (el.dataset.a === 'hide') redo(sb.from('entries').update({ hidden: !e.hidden }).eq('id', id));
+      if (el.dataset.a === 'unmerge') redo(sb.from('entries').update({ merged_into: null }).eq('id', id));
+    };
+  });
+  app.querySelectorAll<HTMLFormElement>('form').forEach(f => f.onsubmit = ev => {
+    ev.preventDefault(); const t = f.querySelector('input')!.value.trim();
+    if (t) redo(sb.from('entries').insert({ category_id: f.dataset.c, title: t }));
+  });
+}
+
+/* ---------- presenter ---------- */
+async function present() {
+  if (!admin && phase !== 'results') { app.innerHTML = '<p>The show hasn\'t started yet.</p>'; return; }
+  const R = await ranked();
+  const S: { h: string; img?: string | null }[] = [{ h: `<p class="kicker">Welcome to</p><h1 class="mega">The ${year} Awards</h1>` }];
+  R.forEach(({ cat, list }) => {
+    if (!list.length) return;
+    const img = cat.image_url;
+    S.push({ img, h: `<p class="kicker">The nominees for</p><h1 class="mega">${esc(cat.name)}</h1><ul class="noms">${shuffle(list).map(x => `<li>${esc(x.title)}</li>`).join('')}</ul>` });
+    [2, 1].forEach(i => list[i] && S.push({ img, h: `<p class="kicker">${esc(cat.name)} · ${i === 2 ? 'Third' : 'Runner-up'}</p><h1 class="mega">${esc(list[i].title)}</h1>` }));
+    S.push({ img, h: `<p class="kicker">And the ${esc(cat.name)} goes to…</p>` });
+    S.push({ img, h: `<p class="kicker">${esc(cat.name)}</p><h1 class="mega gold-t">${esc(list[0].title)}</h1><ol class="rank">${list.map(x => `<li><span>${esc(x.title)}</span><small>${x.wins}–${x.losses}</small></li>`).join('')}</ol>` });
+  });
+  S.push({ h: `<h1 class="mega">Thanks for voting</h1><p class="kicker">See you next year</p>` });
+  const st = $('#stage'); let i = 0;
+  const show = () => { const s = S[i]; st.style.backgroundImage = s.img ? `url("${encodeURI(s.img)}")` : ''; st.innerHTML = `<div class="slide">${s.h}</div><div class="count">${i + 1} / ${S.length}</div>`; };
+  const go = (d: number) => { i = Math.max(0, Math.min(S.length - 1, i + d)); show(); };
+  const exit = () => { st.hidden = true; removeEventListener('keydown', key); document.fullscreenElement && document.exitFullscreen(); location.hash = admin ? '#admin' : ''; };
+  const key = (e: KeyboardEvent) => { if (['ArrowRight', ' ', 'Enter'].includes(e.key)) { e.preventDefault(); go(1); } else if (e.key === 'ArrowLeft') go(-1); else if (e.key === 'Escape') exit(); };
+  st.hidden = false; st.onclick = e => go(e.clientX < innerWidth / 3 ? -1 : 1); addEventListener('keydown', key);
+  st.requestFullscreen?.().catch(() => {});
+  app.innerHTML = ''; show();
+}
+
+/* ---------- routing ---------- */
+async function route() {
+  header();
+  const h = location.hash;
+  try {
+    if (h === '#admin') return await adminView();
+    if (h === '#present') return await present();
+    ({ closed: () => { app.innerHTML = `<section class="hero"><h1>The ${year} Awards</h1><p>Nominations open soon. Keep this link handy.</p></section>`; },
+       nominate, vote, results } as Record<Phase, () => unknown>)[phase]();
+  } catch (e: any) { app.innerHTML = `<p>Something went wrong: ${esc(e.message)}</p>`; }
+}
+addEventListener('hashchange', route);
+(async () => {
+  session = (await sb.auth.getSession()).data.session;
+  await load(); route();
+})();
