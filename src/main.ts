@@ -39,7 +39,7 @@ async function gifUrl(raw: string): Promise<string> {
   if (!GIF_OK.test(u)) throw new Error('Paste a GIF link from Klipy, Tenor, Giphy or Imgur.');
   return u;
 }
-const caption = (e: Entry) => e.media_url && e.title === e.media_url ? '' : e.title;
+const caption = (e: Entry) => e.media_url && (e.title === e.media_url || e.title.startsWith('gif:')) ? '' : e.title;
 function show(id: number, big = false) {
   const e = byId(id); if (!e) return '';
   if (!e.media_url) return esc(e.title);
@@ -55,7 +55,7 @@ async function addEntry(f: HTMLFormElement) {
   const c = cats.find(x => x.id === f.dataset.c)!, fd = new FormData(f);
   const t = String(fd.get('t') || '').trim().replace(/\s+/g, ' ');
   let row: Partial<Entry>;
-  if (c.kind === 'gif') { const u = await gifUrl(String(fd.get('u') || '')); row = { category_id: c.id, title: t || u, media_url: u }; }
+  if (c.kind === 'gif') { const u = await gifUrl(String(fd.get('u') || '')); row = { category_id: c.id, title: t || 'gif:' + u.slice(-70), media_url: u }; }
   else { if (!t) return; row = { category_id: c.id, title: t }; }
   const { error } = await sb.from('entries').insert(row);
   if (error && error.code !== '23505') throw error;
