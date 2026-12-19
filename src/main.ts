@@ -22,14 +22,20 @@ const root = (id: number): number => { let e = byId(id), g = 0; while (e?.merged
 
 // GIFs: only links that don't expire. Page links from Giphy and Imgur are turned into direct media links.
 const GIF_OK = /^https:\/\/(media\d*\.tenor\.com|media\d*\.giphy\.com|i\.giphy\.com|i\.imgur\.com|[a-z0-9-]+\.klipy\.com)\/\S+$/i;
-function gifUrl(raw: string): string {
-  let u = raw.trim();
+async function gifUrl(raw: string): Promise<string> {
+  let u = raw.trim().replace(/[.,;)]+$/, '');
+  // Discord's "Copy Media Link" wraps the real link in its image proxy: unwrap it.
+  const px = u.match(/^https:\/\/(?:images|media)-ext-\d+\.discordapp\.net\/external\/[^/]+\/(https?)\/(.+)$/);
+  if (px) u = `${px[1]}://${px[2]}`;
   const g = u.match(/^https:\/\/giphy\.com\/gifs\/(?:\S*-)?([A-Za-z0-9]+)\/?$/); if (g) u = `https://media.giphy.com/media/${g[1]}/giphy.gif`;
   const i = u.match(/^https:\/\/imgur\.com\/([A-Za-z0-9]+)$/); if (i) u = `https://i.imgur.com/${i[1]}.gif`;
   if (/^https:\/\/i\.imgur\.com\/\w+\.gifv$/.test(u)) u = u.replace(/\.gifv$/, '.mp4');
+  if (/^https:\/\/(www\.)?(klipy\.com|tenor\.com)\//.test(u)) {
+    const { data, error } = await sb.functions.invoke('resolve-gif', { body: { url: u } });
+    if (error || !data?.media) throw new Error("Couldn't read that GIF page. In Discord, right-click the GIF and choose \"Copy Media Link\" instead.");
+    u = data.media;
+  }
   if (/discordapp\.(com|net)|discord\.com/.test(u)) throw new Error("That's a Discord upload link, which expires after a day. Use a GIF from Discord's GIF picker, Klipy, Tenor, Giphy or Imgur instead.");
-  if (/^https:\/\/(www\.)?klipy\.com\//.test(u)) throw new Error('That\'s a Klipy page link. In Discord, right-click the GIF and choose "Copy Media Link" instead.');
-  if (/^https:\/\/tenor\.com\//.test(u)) throw new Error('That\'s a Tenor page link. In Discord, right-click the GIF and choose "Copy Media Link" instead (on tenor.com, right-click the GIF and copy the image address).');
   if (!GIF_OK.test(u)) throw new Error('Paste a GIF link from Klipy, Tenor, Giphy or Imgur.');
   return u;
 }
@@ -49,7 +55,7 @@ async function addEntry(f: HTMLFormElement) {
   const c = cats.find(x => x.id === f.dataset.c)!, fd = new FormData(f);
   const t = String(fd.get('t') || '').trim().replace(/\s+/g, ' ');
   let row: Partial<Entry>;
-  if (c.kind === 'gif') { const u = gifUrl(String(fd.get('u') || '')); row = { category_id: c.id, title: t || u, media_url: u }; }
+  if (c.kind === 'gif') { const u = await gifUrl(String(fd.get('u') || '')); row = { category_id: c.id, title: t || u, media_url: u }; }
   else { if (!t) return; row = { category_id: c.id, title: t }; }
   const { error } = await sb.from('entries').insert(row);
   if (error && error.code !== '23505') throw error;

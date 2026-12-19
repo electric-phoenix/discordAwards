@@ -53,3 +53,6 @@ Copy `.env.example` to `.env`, fill in the values, then run `npm install && npm 
 - Ballots have no user id and no timestamp, and only `get_matchups()` can read them: admins any time, everyone once results are out.
 - Nominations aren't linked to who submitted them.
 - Supabase's Discord login requests the `identify` and `email` scopes. Emails are kept in Supabase's auth table, which only the project owner can see, and the site never displays them.
+
+## GIF page links (optional)
+Klipy and Tenor page links, such as `https://klipy.com/gifs/...`, are converted into direct media links by a small Supabase Edge Function. To deploy it, go to Supabase → **Edge Functions → Deploy a new function → Via Editor**, name it `resolve-gif`, paste in `supabase/functions/resolve-gif/index.ts`, and deploy. If you skip this, page links show a hint to use Discord's "Copy Media Link" instead. Those media links, and Discord's proxied versions of them, work without the function.
