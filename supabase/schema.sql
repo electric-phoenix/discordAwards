@@ -63,6 +63,7 @@ create policy "read entries" on entries for select using (not hidden or is_admin
 create policy "nominate" on entries for insert to authenticated
   with check (phase() = 'nominate' and not hidden and merged_into is null);
 create policy "admin entries" on entries for update using (is_admin()) with check (is_admin());
+create policy "admin add entries" on entries for insert to authenticated with check (is_admin());
 create policy "admin delete entries" on entries for delete using (is_admin());
 
 create policy "see own vote flag" on voters for select using (user_id = auth.uid());
