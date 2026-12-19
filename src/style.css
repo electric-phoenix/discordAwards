@@ -80,3 +80,16 @@ main { max-width: 1100px; margin: 0 auto; padding: 28px 18px 80px; }
 .count { position: absolute; bottom: 14px; right: 18px; color: var(--muted); font-size: 13px; }
 @keyframes rise { from { opacity: 0; transform: translateY(26px); } }
 @media (prefers-reduced-motion: reduce) { .slide, .slide > * { animation: none; } }
+
+/* GIF entries */
+.gif { display: inline-flex; flex-direction: column; align-items: center; gap: 6px; max-width: 100%; }
+.gif img, .gif video { display: block; max-width: 100%; max-height: 180px; border-radius: 4px; }
+.list .gif img, .list .gif video, .rank .gif img, .rank .gif video { max-height: 90px; }
+.gif.big img, .gif.big video { max-height: 52vh; }
+.gif > span { font-size: .6em; }
+.pick .gif > span, .list .gif > span { font-size: 15px; }
+.noms .gif img, .noms .gif video { max-height: 22vh; }
+.subt { color: var(--muted); margin: -4px 0 12px; }
+.gform { flex-wrap: wrap; } .gform input { flex: 1 1 160px; }
+.catf { margin-bottom: 10px; } .catf input[name=name] { font: 700 18px var(--display); text-transform: uppercase; color: var(--gold); margin-bottom: 8px; }
+.catf .row { margin-top: 8px; align-items: center; }

@@ -13,11 +13,14 @@ create table categories (
   id text primary key,
   name text not null,
   sort int not null default 0,
-  image_url text
+  image_url text,
+  subtitle text,
+  kind text not null default 'text' check (kind in ('text','gif'))
 );
 insert into categories (id, name, sort) values
   ('game','Game of the Year',1), ('movie','Movie of the Year',2), ('tv','Series of the Year',3),
   ('anime','Anime of the Year',4), ('album','Album of the Year',5), ('manga','Manga of the Year',6);
+insert into categories (id, name, sort, kind, subtitle) values ('gif','GIF of the Year',7,'gif','The reaction that defined the server');
 
 -- No column records who nominated an entry.
 create table entries (
@@ -25,9 +28,11 @@ create table entries (
   category_id text not null references categories on delete cascade,
   title text not null check (char_length(trim(title)) between 1 and 80),
   hidden boolean not null default false,
-  merged_into bigint references entries on delete set null
+  merged_into bigint references entries on delete set null,
+  media_url text check (media_url is null or media_url ~* '^https://(media[0-9]*\.tenor\.com|media[0-9]*\.giphy\.com|i\.giphy\.com|i\.imgur\.com)/')
 );
 create unique index entries_unique_title on entries (category_id, lower(trim(title)));
+create unique index entries_unique_media on entries (category_id, media_url) where media_url is not null;
 
 -- Who has voted. Deliberately has no link to ballots and no timestamp.
 create table voters (user_id uuid primary key references auth.users on delete cascade);

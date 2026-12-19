@@ -3,8 +3,8 @@ import './style.css';
 import { rank } from './rank';
 
 type Phase = 'closed' | 'nominate' | 'vote' | 'results';
-type Cat = { id: string; name: string; sort: number; image_url: string | null };
-type Entry = { id: number; category_id: string; title: string; hidden: boolean; merged_into: number | null };
+type Cat = { id: string; name: string; sort: number; image_url: string | null; subtitle: string | null; kind: 'text' | 'gif' };
+type Entry = { id: number; category_id: string; title: string; hidden: boolean; merged_into: number | null; media_url: string | null };
 type Match = { w: number; l: number };
 
 const sb = createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY, { auth: { flowType: 'pkce' } });
@@ -19,6 +19,40 @@ let phase: Phase = 'closed', year = 2026, cats: Cat[] = [], entries: Entry[] = [
 const live = (c: string) => entries.filter(e => e.category_id === c && !e.hidden && e.merged_into == null);
 const byId = (id: number) => entries.find(e => e.id === id);
 const root = (id: number): number => { let e = byId(id), g = 0; while (e?.merged_into != null && g++ < 20) e = byId(e.merged_into); return e?.id ?? id; };
+
+// GIFs: only links that don't expire. Page links from Giphy and Imgur are turned into direct media links.
+const GIF_OK = /^https:\/\/(media\d*\.tenor\.com|media\d*\.giphy\.com|i\.giphy\.com|i\.imgur\.com)\/\S+$/i;
+function gifUrl(raw: string): string {
+  let u = raw.trim();
+  const g = u.match(/^https:\/\/giphy\.com\/gifs\/(?:\S*-)?([A-Za-z0-9]+)\/?$/); if (g) u = `https://media.giphy.com/media/${g[1]}/giphy.gif`;
+  const i = u.match(/^https:\/\/imgur\.com\/([A-Za-z0-9]+)$/); if (i) u = `https://i.imgur.com/${i[1]}.gif`;
+  if (/^https:\/\/i\.imgur\.com\/\w+\.gifv$/.test(u)) u = u.replace(/\.gifv$/, '.mp4');
+  if (/discordapp\.(com|net)|discord\.com/.test(u)) throw new Error("That's a Discord upload link, which expires after a day. Use a GIF from Discord's GIF picker, Tenor, Giphy or Imgur instead.");
+  if (/^https:\/\/tenor\.com\//.test(u)) throw new Error('That\'s a Tenor page link. In Discord, right-click the GIF and choose "Copy Media Link" instead (on tenor.com, right-click the GIF and copy the image address).');
+  if (!GIF_OK.test(u)) throw new Error('Paste a GIF link from Tenor, Giphy or Imgur.');
+  return u;
+}
+const caption = (e: Entry) => e.media_url && e.title === e.media_url ? '' : e.title;
+function show(id: number, big = false) {
+  const e = byId(id); if (!e) return '';
+  if (!e.media_url) return esc(e.title);
+  const u = esc(e.media_url), cap = caption(e);
+  const m = /\.(mp4|webm)(\?|$)/i.test(e.media_url) ? `<video src="${u}" autoplay loop muted playsinline></video>` : `<img src="${u}" alt="${esc(cap || 'GIF')}" loading="lazy">`;
+  return `<span class="gif${big ? ' big' : ''}">${m}${cap ? `<span>${esc(cap)}</span>` : ''}</span>`;
+}
+const sub = (c: Cat) => c.subtitle ? `<p class="subt">${esc(c.subtitle)}</p>` : '';
+const addForm = (c: Cat, ph: string) => c.kind === 'gif'
+  ? `<form data-c="${esc(c.id)}" class="gform"><input name="u" inputmode="url" placeholder="Paste a GIF link" required><input name="t" maxlength="80" placeholder="Caption (optional)"><button class="gold">Add</button></form>`
+  : `<form data-c="${esc(c.id)}"><input name="t" maxlength="80" placeholder="${ph}" list="dl-${esc(c.id)}" required><button class="gold">Add</button></form>`;
+async function addEntry(f: HTMLFormElement) {
+  const c = cats.find(x => x.id === f.dataset.c)!, fd = new FormData(f);
+  const t = String(fd.get('t') || '').trim().replace(/\s+/g, ' ');
+  let row: Partial<Entry>;
+  if (c.kind === 'gif') { const u = gifUrl(String(fd.get('u') || '')); row = { category_id: c.id, title: t || u, media_url: u }; }
+  else { if (!t) return; row = { category_id: c.id, title: t }; }
+  const { error } = await sb.from('entries').insert(row);
+  if (error && error.code !== '23505') throw error;
+}
 
 async function load() {
   const [{ data: s, error: se }, { data: c }, { data: e }] = await Promise.all([
@@ -60,19 +94,14 @@ function loginCard(what: string) {
 function nominate() {
   if (!session) return loginCard('Nominations are open. Add your favourite releases of the year.');
   app.innerHTML = `<section class="hero"><h1>Nominations are open</h1><p>Add anything <b>released in ${year}</b> that deserves a shot. Everything here goes into the head-to-head vote, so check the list before adding to avoid duplicates.</p></section>
-    <div class="grid">${cats.map(c => `<section class="card" data-c="${esc(c.id)}"><h2>${esc(c.name)}</h2>
-      <ul class="list">${live(c.id).map(e => `<li>${esc(e.title)}</li>`).join('') || '<li class="muted">No nominees yet</li>'}</ul>
-      <form><input maxlength="80" placeholder="Add a nominee" list="dl-${esc(c.id)}" required><button class="gold">Add</button></form>
+    <div class="grid">${cats.map(c => `<section class="card"><h2>${esc(c.name)}</h2>${sub(c)}
+      <ul class="list">${live(c.id).map(e => `<li>${show(e.id)}</li>`).join('') || '<li class="muted">No nominees yet</li>'}</ul>
+      ${addForm(c, 'Add a nominee')}
       <datalist id="dl-${esc(c.id)}">${live(c.id).map(e => `<option value="${esc(e.title)}">`).join('')}</datalist></section>`).join('')}</div>`;
-  app.querySelectorAll<HTMLElement>('.card').forEach(card => {
-    const f = card.querySelector('form')!, inp = f.querySelector('input')!;
-    f.onsubmit = async ev => {
-      ev.preventDefault();
-      const title = inp.value.trim().replace(/\s+/g, ' '); if (!title) return;
-      const { error } = await sb.from('entries').insert({ category_id: card.dataset.c, title });
-      if (error && error.code !== '23505') return alert(error.message);
-      await load(); nominate();
-    };
+  app.querySelectorAll<HTMLFormElement>('form').forEach(f => f.onsubmit = async ev => {
+    ev.preventDefault();
+    try { await addEntry(f); } catch (e: any) { return alert(e.message); }
+    await load(); nominate();
   });
 }
 
@@ -116,8 +145,8 @@ function vote() {
     const a = byId(r.round[r.i])!, b = byId(r.round[r.i + 1])!;
     app.innerHTML = `<section class="vote">
       <p class="muted">Category ${V.ci + 1} of ${vc.length} · ${roundName(r.round.length)}</p>
-      <h1>${esc(c.name)}</h1>
-      <div class="vs"><button class="pick" data-w="${a.id}" data-l="${b.id}">${esc(a.title)}</button><span>vs</span><button class="pick" data-w="${b.id}" data-l="${a.id}">${esc(b.title)}</button></div>
+      <h1>${esc(c.name)}</h1>${sub(c)}
+      <div class="vs"><button class="pick" data-w="${a.id}" data-l="${b.id}">${show(a.id)}</button><span>vs</span><button class="pick" data-w="${b.id}" data-l="${a.id}">${show(b.id)}</button></div>
       <div class="row"><button class="ghost" id="idk">Can't decide</button><button class="ghost" id="skip">Skip category</button></div></section>`;
     app.querySelectorAll<HTMLButtonElement>('.pick').forEach(btn => btn.onclick = () => {
       const w = +btn.dataset.w!, l = +btn.dataset.l!; V.res.push({ w, l }); advance(r, w); save(); draw();
@@ -139,7 +168,7 @@ async function results() {
   const R = await ranked();
   app.innerHTML = `<section class="hero"><h1>The winners</h1><p>Full rankings from every head-to-head matchup.</p></section>
     <div class="grid">${R.map(({ cat, list }) => `<section class="card"><h2>${esc(cat.name)}</h2>
-      <ol class="rank">${list.map(x => `<li><span>${esc(x.title)}</span><small>${x.wins}–${x.losses}</small></li>`).join('')}</ol></section>`).join('')}</div>`;
+      <ol class="rank">${list.map(x => `<li><span>${show(x.id)}</span><small>${x.wins}–${x.losses}</small></li>`).join('')}</ol></section>`).join('')}</div>`;
 }
 
 /* ---------- admin ---------- */
@@ -153,14 +182,20 @@ async function adminView() {
     <p class="muted small">Tidy entries before you switch to Voting: the list people vote on is what's live at that moment.</p></section>
     <div class="grid">${cats.map(c => {
       const all = entries.filter(e => e.category_id === c.id);
-      return `<section class="card"><h2>${esc(c.name)}</h2><ul class="list adm">${all.map(e => `<li class="${e.hidden || e.merged_into ? 'off' : ''}">
-        <span>${esc(e.title)}${e.merged_into ? ` <small>→ ${esc(byId(e.merged_into)?.title)}</small>` : ''}${e.hidden ? ' <small>hidden</small>' : ''}</span>
+      return `<section class="card"><form class="catf" data-cat="${esc(c.id)}">
+        <input name="name" value="${esc(c.name)}" maxlength="60" aria-label="Category name" required>
+        <input name="subtitle" value="${esc(c.subtitle)}" maxlength="140" placeholder="Subheading (optional)" aria-label="Subheading">
+        <div class="row"><select name="kind" aria-label="Category type"><option value="text"${c.kind === 'text' ? ' selected' : ''}>Titles</option><option value="gif"${c.kind === 'gif' ? ' selected' : ''}>GIFs</option></select>
+        <input name="sort" type="number" value="${c.sort}" aria-label="Order" style="width:80px"><button class="ghost">Save</button></div></form>
+        <ul class="list adm">${all.map(e => `<li class="${e.hidden || e.merged_into ? 'off' : ''}">
+        <span>${show(e.id)}${e.merged_into ? ` <small>→ ${esc(byId(e.merged_into)?.title)}</small>` : ''}${e.hidden ? ' <small>hidden</small>' : ''}</span>
         <button class="link" data-a="ren" data-id="${e.id}">Rename</button>
         <button class="link" data-a="hide" data-id="${e.id}">${e.hidden ? 'Unhide' : 'Hide'}</button>
-        ${e.merged_into ? `<button class="link" data-a="unmerge" data-id="${e.id}">Unmerge</button>` : `<select data-a="merge" data-id="${e.id}" aria-label="Merge into"><option value="">Merge into…</option>${all.filter(o => o.id !== e.id && !o.merged_into).map(o => `<option value="${o.id}">${esc(o.title)}</option>`).join('')}</select>`}
+        ${e.merged_into ? `<button class="link" data-a="unmerge" data-id="${e.id}">Unmerge</button>` : `<select data-a="merge" data-id="${e.id}" aria-label="Merge into"><option value="">Merge into…</option>${all.filter(o => o.id !== e.id && !o.merged_into).map(o => `<option value="${o.id}">${esc(caption(o) || o.media_url)}</option>`).join('')}</select>`}
       </li>`).join('') || '<li class="muted">No entries</li>'}</ul>
-      <form data-c="${esc(c.id)}"><input maxlength="80" placeholder="Add entry" required><button class="gold">Add</button></form></section>`;
-    }).join('')}</div>`;
+      ${addForm(c, 'Add entry')}</section>`;
+    }).join('')}</div>
+    <section class="card" style="margin-top:16px"><h2>New category</h2><form id="newcat" class="row"><input name="name" maxlength="60" placeholder="e.g. Song of the Year" required><select name="kind" aria-label="Category type"><option value="text">Titles</option><option value="gif">GIFs</option></select><button class="gold">Add category</button></form></section>`;
   const redo = async (p: PromiseLike<{ error: any }>) => { const { error } = await p; if (error) alert(error.message); await load(); adminView(); };
   app.querySelectorAll<HTMLButtonElement>('[data-p]').forEach(b => b.onclick = () => {
     if (b.dataset.p === 'vote' && !confirm('Start voting? Nominations close and the list freezes.')) return;
@@ -172,15 +207,26 @@ async function adminView() {
       const t = +(el as HTMLSelectElement).value; if (t) redo(sb.from('entries').update({ merged_into: t }).eq('id', id));
     });
     el.onclick = () => {
-      if (el.dataset.a === 'ren') { const t = prompt('New title', e.title)?.trim(); if (t) redo(sb.from('entries').update({ title: t }).eq('id', id)); }
+      if (el.dataset.a === 'ren') { const t = prompt(e.media_url ? 'New caption' : 'New title', caption(e))?.trim(); if (t) redo(sb.from('entries').update({ title: t }).eq('id', id)); }
       if (el.dataset.a === 'hide') redo(sb.from('entries').update({ hidden: !e.hidden }).eq('id', id));
       if (el.dataset.a === 'unmerge') redo(sb.from('entries').update({ merged_into: null }).eq('id', id));
     };
   });
-  app.querySelectorAll<HTMLFormElement>('form').forEach(f => f.onsubmit = ev => {
-    ev.preventDefault(); const t = f.querySelector('input')!.value.trim();
-    if (t) redo(sb.from('entries').insert({ category_id: f.dataset.c, title: t }));
+  app.querySelectorAll<HTMLFormElement>('form[data-c]').forEach(f => f.onsubmit = async ev => {
+    ev.preventDefault();
+    try { await addEntry(f); } catch (e: any) { return alert(e.message); }
+    await load(); adminView();
   });
+  app.querySelectorAll<HTMLFormElement>('form.catf').forEach(f => f.onsubmit = ev => {
+    ev.preventDefault(); const d = new FormData(f);
+    redo(sb.from('categories').update({ name: String(d.get('name')).trim(), subtitle: String(d.get('subtitle')).trim() || null, kind: d.get('kind'), sort: +d.get('sort')! || 0 }).eq('id', f.dataset.cat!));
+  });
+  const nc = document.getElementById('newcat') as HTMLFormElement;
+  nc.onsubmit = ev => {
+    ev.preventDefault(); const d = new FormData(nc), name = String(d.get('name')).trim();
+    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'cat-' + Date.now();
+    redo(sb.from('categories').insert({ id, name, kind: d.get('kind'), sort: Math.max(0, ...cats.map(c => c.sort)) + 1 }));
+  };
 }
 
 /* ---------- presenter ---------- */
@@ -191,20 +237,20 @@ async function present() {
   R.forEach(({ cat, list }) => {
     if (!list.length) return;
     const img = cat.image_url;
-    S.push({ img, h: `<p class="kicker">The nominees for</p><h1 class="mega">${esc(cat.name)}</h1><ul class="noms">${shuffle(list).map(x => `<li>${esc(x.title)}</li>`).join('')}</ul>` });
-    [2, 1].forEach(i => list[i] && S.push({ img, h: `<p class="kicker">${esc(cat.name)} · ${i === 2 ? 'Third' : 'Runner-up'}</p><h1 class="mega">${esc(list[i].title)}</h1>` }));
+    S.push({ img, h: `<p class="kicker">The nominees for</p><h1 class="mega">${esc(cat.name)}</h1>${sub(cat)}<ul class="noms">${shuffle(list).map(x => `<li>${show(x.id)}</li>`).join('')}</ul>` });
+    [2, 1].forEach(i => list[i] && S.push({ img, h: `<p class="kicker">${esc(cat.name)} · ${i === 2 ? 'Third' : 'Runner-up'}</p><h1 class="mega">${show(list[i].id, true)}</h1>` }));
     S.push({ img, h: `<p class="kicker">And the ${esc(cat.name)} goes to…</p>` });
-    S.push({ img, h: `<p class="kicker">${esc(cat.name)}</p><h1 class="mega gold-t">${esc(list[0].title)}</h1><ol class="rank">${list.map(x => `<li><span>${esc(x.title)}</span><small>${x.wins}–${x.losses}</small></li>`).join('')}</ol>` });
+    S.push({ img, h: `<p class="kicker">${esc(cat.name)}</p><h1 class="mega gold-t">${show(list[0].id, true)}</h1><ol class="rank">${list.map(x => `<li><span>${show(x.id)}</span><small>${x.wins}–${x.losses}</small></li>`).join('')}</ol>` });
   });
   S.push({ h: `<h1 class="mega">Thanks for voting</h1><p class="kicker">See you next year</p>` });
   const st = $('#stage'); let i = 0;
-  const show = () => { const s = S[i]; st.style.backgroundImage = s.img ? `url("${encodeURI(s.img)}")` : ''; st.innerHTML = `<div class="slide">${s.h}</div><div class="count">${i + 1} / ${S.length}</div>`; };
-  const go = (d: number) => { i = Math.max(0, Math.min(S.length - 1, i + d)); show(); };
+  const paint = () => { const s = S[i]; st.style.backgroundImage = s.img ? `url("${encodeURI(s.img)}")` : ''; st.innerHTML = `<div class="slide">${s.h}</div><div class="count">${i + 1} / ${S.length}</div>`; };
+  const go = (d: number) => { i = Math.max(0, Math.min(S.length - 1, i + d)); paint(); };
   const exit = () => { st.hidden = true; removeEventListener('keydown', key); document.fullscreenElement && document.exitFullscreen(); location.hash = admin ? '#admin' : ''; };
   const key = (e: KeyboardEvent) => { if (['ArrowRight', ' ', 'Enter'].includes(e.key)) { e.preventDefault(); go(1); } else if (e.key === 'ArrowLeft') go(-1); else if (e.key === 'Escape') exit(); };
   st.hidden = false; st.onclick = e => go(e.clientX < innerWidth / 3 ? -1 : 1); addEventListener('keydown', key);
   st.requestFullscreen?.().catch(() => {});
-  app.innerHTML = ''; show();
+  app.innerHTML = ''; paint();
 }
 
 /* ---------- routing ---------- */
