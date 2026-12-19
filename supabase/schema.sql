@@ -29,7 +29,7 @@ create table entries (
   title text not null check (char_length(trim(title)) between 1 and 80),
   hidden boolean not null default false,
   merged_into bigint references entries on delete set null,
-  media_url text check (media_url is null or media_url ~* '^https://(media[0-9]*\.tenor\.com|media[0-9]*\.giphy\.com|i\.giphy\.com|i\.imgur\.com)/')
+  media_url text check (media_url is null or media_url ~* '^https://(media[0-9]*\.tenor\.com|media[0-9]*\.giphy\.com|i\.giphy\.com|i\.imgur\.com|[a-z0-9-]+\.klipy\.com)/')
 );
 create unique index entries_unique_title on entries (category_id, lower(trim(title)));
 create unique index entries_unique_media on entries (category_id, media_url) where media_url is not null;

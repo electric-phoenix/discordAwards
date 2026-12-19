@@ -21,15 +21,16 @@ const byId = (id: number) => entries.find(e => e.id === id);
 const root = (id: number): number => { let e = byId(id), g = 0; while (e?.merged_into != null && g++ < 20) e = byId(e.merged_into); return e?.id ?? id; };
 
 // GIFs: only links that don't expire. Page links from Giphy and Imgur are turned into direct media links.
-const GIF_OK = /^https:\/\/(media\d*\.tenor\.com|media\d*\.giphy\.com|i\.giphy\.com|i\.imgur\.com)\/\S+$/i;
+const GIF_OK = /^https:\/\/(media\d*\.tenor\.com|media\d*\.giphy\.com|i\.giphy\.com|i\.imgur\.com|[a-z0-9-]+\.klipy\.com)\/\S+$/i;
 function gifUrl(raw: string): string {
   let u = raw.trim();
   const g = u.match(/^https:\/\/giphy\.com\/gifs\/(?:\S*-)?([A-Za-z0-9]+)\/?$/); if (g) u = `https://media.giphy.com/media/${g[1]}/giphy.gif`;
   const i = u.match(/^https:\/\/imgur\.com\/([A-Za-z0-9]+)$/); if (i) u = `https://i.imgur.com/${i[1]}.gif`;
   if (/^https:\/\/i\.imgur\.com\/\w+\.gifv$/.test(u)) u = u.replace(/\.gifv$/, '.mp4');
-  if (/discordapp\.(com|net)|discord\.com/.test(u)) throw new Error("That's a Discord upload link, which expires after a day. Use a GIF from Discord's GIF picker, Tenor, Giphy or Imgur instead.");
+  if (/discordapp\.(com|net)|discord\.com/.test(u)) throw new Error("That's a Discord upload link, which expires after a day. Use a GIF from Discord's GIF picker, Klipy, Tenor, Giphy or Imgur instead.");
+  if (/^https:\/\/(www\.)?klipy\.com\//.test(u)) throw new Error('That\'s a Klipy page link. In Discord, right-click the GIF and choose "Copy Media Link" instead.');
   if (/^https:\/\/tenor\.com\//.test(u)) throw new Error('That\'s a Tenor page link. In Discord, right-click the GIF and choose "Copy Media Link" instead (on tenor.com, right-click the GIF and copy the image address).');
-  if (!GIF_OK.test(u)) throw new Error('Paste a GIF link from Tenor, Giphy or Imgur.');
+  if (!GIF_OK.test(u)) throw new Error('Paste a GIF link from Klipy, Tenor, Giphy or Imgur.');
   return u;
 }
 const caption = (e: Entry) => e.media_url && e.title === e.media_url ? '' : e.title;
