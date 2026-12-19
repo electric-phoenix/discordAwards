@@ -98,3 +98,10 @@ $$ select count(*)::int from voters $$;
 
 revoke execute on function submit_ballot(jsonb) from public, anon;
 grant execute on function submit_ballot(jsonb) to authenticated;
+
+-- Table access for the website. Row level security above still decides what each person can do.
+grant usage on schema public to anon, authenticated;
+grant select on all tables in schema public to anon, authenticated;
+grant insert, update, delete on entries to authenticated;
+grant update on settings to authenticated;
+grant insert, update, delete on categories to authenticated;

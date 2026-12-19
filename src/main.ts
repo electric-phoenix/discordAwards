@@ -21,11 +21,12 @@ const byId = (id: number) => entries.find(e => e.id === id);
 const root = (id: number): number => { let e = byId(id), g = 0; while (e?.merged_into != null && g++ < 20) e = byId(e.merged_into); return e?.id ?? id; };
 
 async function load() {
-  const [{ data: s }, { data: c }, { data: e }] = await Promise.all([
+  const [{ data: s, error: se }, { data: c }, { data: e }] = await Promise.all([
     sb.from('settings').select('phase,year').single(),
     sb.from('categories').select('*').order('sort'),
     sb.from('entries').select('*').order('title'),
   ]);
+  if (se) throw new Error(`Couldn't read settings (${se.message}). Check the database setup.`);
   phase = s?.phase ?? 'closed'; year = s?.year ?? 2026; cats = c ?? []; entries = e ?? [];
   if (session) {
     const [{ data: a }, { data: v }] = await Promise.all([
@@ -220,5 +221,6 @@ async function route() {
 addEventListener('hashchange', route);
 (async () => {
   session = (await sb.auth.getSession()).data.session;
-  await load(); route();
+  try { await load(); } catch (e: any) { app.innerHTML = `<p>${esc(e.message)}</p>`; return; }
+  route();
 })();
