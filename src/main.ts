@@ -1,7 +1,7 @@
 import { createClient, type Session } from '@supabase/supabase-js';
 import './style.css';
 import { rank } from './rank';
-import { search, SOURCES, type Hit } from './art';
+import { search, setImdb, SOURCES, type Hit } from './art';
 
 type Phase = 'closed' | 'nominate' | 'vote' | 'results';
 type Cat = { id: string; name: string; sort: number; image_url: string | null; subtitle: string | null; kind: 'text' | 'gif'; source: string | null };
@@ -9,6 +9,7 @@ type Entry = { id: number; category_id: string; title: string; hidden: boolean; 
 type Match = { w: number; l: number };
 
 const sb = createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY, { auth: { flowType: 'pkce' } });
+setImdb(async q => { const { data, error } = await sb.functions.invoke('resolve-gif', { body: { imdb: q } }); if (error) throw error; return typeof data === 'string' ? JSON.parse(data) : data; });
 const $ = (s: string) => document.querySelector(s) as HTMLElement;
 const app = $('#app');
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));

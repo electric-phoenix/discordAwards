@@ -5,6 +5,9 @@ export const SOURCES: Record<string, string> = { none: 'No lookup', album: 'Albu
 const j = async (u: string) => { const r = await fetch(u); if (!r.ok) throw new Error(String(r.status)); return r.json(); };
 const yr = (d?: string | null) => (d || '').slice(0, 4);
 
+let imdb: (q: string) => Promise<any> = async () => ({ d: [] });
+export const setImdb = (f: typeof imdb) => { imdb = f; };
+
 export async function search(source: string, q: string): Promise<Hit[]> {
   const e = encodeURIComponent(q);
   switch (source) {
@@ -26,7 +29,7 @@ export async function search(source: string, q: string): Promise<Hit[]> {
     case 'movie': case 'game': {
       // IMDb's public search-suggestion feed (unofficial). Falls back to Wikipedia if it fails.
       try {
-        const k = q.toLowerCase().trim(), d = await j(`https://v3.sg.media-imdb.com/suggestion/${encodeURIComponent(k[0])}/${encodeURIComponent(k)}.json`);
+        const d = await imdb(q);
         const want = source === 'game' ? /video ?game/i : /feature|movie|film/i;
         const hits = (d.d || []).filter((r: any) => want.test(r.q || r.qid || '')).slice(0, 6)
           .map((r: any) => ({ title: r.l, sub: [r.y, r.s].filter(Boolean).join(' · '), image: r.i?.imageUrl ? r.i.imageUrl.replace(/\._V1_.*\.jpg$/, '._V1_SX400.jpg') : null }));
