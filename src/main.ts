@@ -227,6 +227,7 @@ async function adminView() {
         <span>${show(e.id)}${e.merged_into ? ` <small>→ ${esc(byId(e.merged_into)?.title)}</small>` : ''}${e.hidden ? ' <small>hidden</small>' : ''}</span>
         <button class="link" data-a="ren" data-id="${e.id}">Rename</button>
         ${e.media_url ? '' : `<button class="link" data-a="img" data-id="${e.id}">Picture</button>`}
+        <button class="link" data-a="del" data-id="${e.id}">Delete</button>
         <button class="link" data-a="hide" data-id="${e.id}">${e.hidden ? 'Unhide' : 'Hide'}</button>
         ${e.merged_into ? `<button class="link" data-a="unmerge" data-id="${e.id}">Unmerge</button>` : `<select data-a="merge" data-id="${e.id}" aria-label="Merge into"><option value="">Merge into…</option>${all.filter(o => o.id !== e.id && !o.merged_into).map(o => `<option value="${o.id}">${esc(caption(o) || o.media_url)}</option>`).join('')}</select>`}
       </li>`).join('') || '<li class="muted">No entries</li>'}</ul>
@@ -246,6 +247,7 @@ async function adminView() {
     el.onclick = () => {
       if (el.dataset.a === 'ren') { const t = prompt(e.media_url ? 'New caption' : 'New title', caption(e))?.trim(); if (t) redo(sb.from('entries').update({ title: t }).eq('id', id)); }
       if (el.dataset.a === 'img') { const u = prompt('Picture link (https://…). Leave empty to remove.', e.image_url || ''); if (u !== null) { if (u.trim() && !/^https:\/\/\S+$/.test(u.trim())) return alert('That needs to be an https:// link.'); redo(sb.from('entries').update({ image_url: u.trim() || null }).eq('id', id)); } }
+      if (el.dataset.a === 'del' && confirm(`Delete "${caption(e) || 'this GIF'}" for good? Votes it already received are dropped too. Hide it instead if you might want it back.`)) redo(sb.from('entries').delete().eq('id', id));
       if (el.dataset.a === 'hide') redo(sb.from('entries').update({ hidden: !e.hidden }).eq('id', id));
       if (el.dataset.a === 'unmerge') redo(sb.from('entries').update({ merged_into: null }).eq('id', id));
     };

@@ -1,6 +1,6 @@
 // Free, key-less lookups for cover art. Each returns up to 6 suggestions.
 export type Hit = { title: string; sub: string; image: string | null };
-export const SOURCES: Record<string, string> = { none: 'No lookup', album: 'Albums (Apple Music)', anime: 'Anime (MyAnimeList)', manga: 'Manga (MyAnimeList)', tv: 'TV (TVMaze)', movie: 'Movies (Wikipedia)', game: 'Games (Wikipedia)', wiki: 'Anything (Wikipedia)' };
+export const SOURCES: Record<string, string> = { none: 'No lookup', album: 'Albums (Apple Music)', anime: 'Anime (AniList)', manga: 'Manga (AniList)', tv: 'TV (TVMaze)', movie: 'Movies (Wikipedia)', game: 'Games (Wikipedia)', wiki: 'Anything (Wikipedia)' };
 
 const j = async (u: string) => { const r = await fetch(u); if (!r.ok) throw new Error(String(r.status)); return r.json(); };
 const yr = (d?: string | null) => (d || '').slice(0, 4);
@@ -13,17 +13,22 @@ export async function search(source: string, q: string): Promise<Hit[]> {
       return d.results.map((r: any) => ({ title: `${r.collectionName} — ${r.artistName}`, sub: yr(r.releaseDate), image: r.artworkUrl100?.replace('100x100bb', '600x600bb') ?? null }));
     }
     case 'anime': case 'manga': {
-      const d = await j(`https://api.jikan.moe/v4/${source}?q=${e}&limit=6&sfw=true`);
-      return d.data.map((r: any) => ({ title: r.title_english || r.title, sub: [r.type, yr((r.aired || r.published)?.from)].filter(Boolean).join(' · '), image: r.images?.webp?.large_image_url || r.images?.jpg?.large_image_url || null }));
+      const r = await fetch('https://graphql.anilist.co', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ query: 'query($q:String,$t:MediaType){Page(perPage:6){media(search:$q,type:$t,isAdult:false){title{english romaji} format startDate{year} coverImage{large}}}}', variables: { q, t: source.toUpperCase() } }) });
+      if (!r.ok) throw new Error(String(r.status));
+      const d = await r.json();
+      return d.data.Page.media.map((m: any) => ({ title: m.title.english || m.title.romaji, sub: [m.format, m.startDate?.year].filter(Boolean).join(' · '), image: m.coverImage?.large ?? null }));
     }
     case 'tv': {
       const d = await j(`https://api.tvmaze.com/search/shows?q=${e}`);
       return d.slice(0, 6).map(({ show: s }: any) => ({ title: s.name, sub: yr(s.premiered), image: s.image?.original || s.image?.medium || null }));
     }
     case 'movie': case 'game': case 'wiki': {
+      // pageimages caps the thumbnail at the original size, so small poster files still load.
       const hint = source === 'movie' ? ' film' : source === 'game' ? ' video game' : '';
-      const d = await j(`https://en.wikipedia.org/w/rest.php/v1/search/page?q=${encodeURIComponent(q + hint)}&limit=6`);
-      return d.pages.map((p: any) => ({ title: p.title.replace(/ \([^)]*\)$/, ''), sub: p.description || '', image: p.thumbnail?.url ? 'https:' + p.thumbnail.url.replace(/\/\d+px-/, '/400px-') : null }));
+      const d = await j(`https://en.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrsearch=${encodeURIComponent(q + hint)}&gsrlimit=6&prop=pageimages|description&piprop=thumbnail&pithumbsize=400`);
+      return Object.values(d.query?.pages ?? {}).sort((a: any, b: any) => a.index - b.index)
+        .map((p: any) => ({ title: p.title.replace(/ \([^)]*\)$/, ''), sub: p.description || '', image: p.thumbnail?.source ?? null }));
     }
     default: return [];
   }
