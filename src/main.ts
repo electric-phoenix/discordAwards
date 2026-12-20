@@ -87,8 +87,12 @@ async function addEntry(f: HTMLFormElement, pick?: Hit) {
   const t = String(fd.get('t') || '').trim().replace(/\s+/g, ' ');
   let row: Partial<Entry>;
   if (c.kind === 'gif') { const u = await gifUrl(String(fd.get('u') || '')); row = { category_id: c.id, title: t || 'gif:' + u.slice(-70), media_url: u }; }
-  else if (pick) row = { category_id: c.id, title: pick.title.slice(0, 80), image_url: pick.image };
-  else { if (!t) return; row = { category_id: c.id, title: t }; }
+  else {
+    const title = (pick ? pick.title : t).slice(0, 80); if (!title) return;
+    const { error } = await sb.rpc('nominate_entry', { c: c.id, t: title, img: pick?.image ?? null });
+    if (error) throw error;
+    return;
+  }
   const { error } = await sb.from('entries').insert(row);
   if (error && error.code !== '23505') throw error;
 }
@@ -214,6 +218,7 @@ async function adminView() {
   app.innerHTML = `<section class="hero"><h1>Admin</h1>
     <div class="row">${phases.map(([p, l]) => `<button class="${p === phase ? 'gold' : 'ghost'}" data-p="${p}">${l}</button>`).join('')}</div>
     <p class="muted">Live phase: <b>${phase}</b> (what everyone sees) · Use "View as" at the bottom to preview any phase without changing it · ${n ?? 0} ballots submitted · <a href="#present">Open presenter</a></p>
+    <div class="row"><button class="ghost danger" id="wipe">Delete all votes</button></div>
     <p class="muted small">Tidy entries before you switch to Voting: the list people vote on is what's live at that moment.</p></section>
     <div class="grid">${cats.map(c => {
       const all = entries.filter(e => e.category_id === c.id);
@@ -253,6 +258,12 @@ async function adminView() {
     };
   });
   wireForms(adminView);
+  $('#wipe').onclick = async () => {
+    if (!confirm(`Delete all ${n ?? 0} ballots? Everyone will be able to vote again. This can't be undone.`)) return;
+    if (prompt('Type DELETE to confirm') !== 'DELETE') return;
+    const { error } = await sb.rpc('reset_votes'); if (error) return alert(error.message);
+    adminView();
+  };
   app.querySelectorAll<HTMLFormElement>('form.catf').forEach(f => f.onsubmit = ev => {
     ev.preventDefault(); const d = new FormData(f);
     redo(sb.from('categories').update({ name: String(d.get('name')).trim(), subtitle: String(d.get('subtitle')).trim() || null, kind: d.get('kind'), source: d.get('source'), sort: +d.get('sort')! || 0 }).eq('id', f.dataset.cat!));

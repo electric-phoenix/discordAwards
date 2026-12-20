@@ -1,6 +1,6 @@
 // Free, key-less lookups for cover art. Each returns up to 6 suggestions.
 export type Hit = { title: string; sub: string; image: string | null };
-export const SOURCES: Record<string, string> = { none: 'No lookup', album: 'Albums (Apple Music)', anime: 'Anime (AniList)', manga: 'Manga (AniList)', tv: 'TV (TVMaze)', movie: 'Movies (Wikipedia)', game: 'Games (Wikipedia)', wiki: 'Anything (Wikipedia)' };
+export const SOURCES: Record<string, string> = { none: 'No lookup', album: 'Albums (Apple Music)', anime: 'Anime (AniList)', manga: 'Manga (AniList)', tv: 'TV (TVMaze)', movie: 'Movies (IMDb)', game: 'Games (IMDb)', wiki: 'Anything (Wikipedia)' };
 
 const j = async (u: string) => { const r = await fetch(u); if (!r.ok) throw new Error(String(r.status)); return r.json(); };
 const yr = (d?: string | null) => (d || '').slice(0, 4);
@@ -23,9 +23,20 @@ export async function search(source: string, q: string): Promise<Hit[]> {
       const d = await j(`https://api.tvmaze.com/search/shows?q=${e}`);
       return d.slice(0, 6).map(({ show: s }: any) => ({ title: s.name, sub: yr(s.premiered), image: s.image?.original || s.image?.medium || null }));
     }
-    case 'movie': case 'game': case 'wiki': {
+    case 'movie': case 'game': {
+      // IMDb's public search-suggestion feed (unofficial). Falls back to Wikipedia if it fails.
+      try {
+        const k = q.toLowerCase().trim(), d = await j(`https://v3.sg.media-imdb.com/suggestion/${encodeURIComponent(k[0])}/${encodeURIComponent(k)}.json`);
+        const want = source === 'game' ? /video ?game/i : /feature|movie|film/i;
+        const hits = (d.d || []).filter((r: any) => want.test(r.q || r.qid || '')).slice(0, 6)
+          .map((r: any) => ({ title: r.l, sub: [r.y, r.s].filter(Boolean).join(' · '), image: r.i?.imageUrl ? r.i.imageUrl.replace(/\._V1_.*\.jpg$/, '._V1_SX400.jpg') : null }));
+        if (hits.length) return hits;
+      } catch { /* fall through */ }
+      return search('wiki', q + (source === 'movie' ? ' film' : ' video game'));
+    }
+    case 'wiki': {
       // pageimages caps the thumbnail at the original size, so small poster files still load.
-      const hint = source === 'movie' ? ' film' : source === 'game' ? ' video game' : '';
+      const hint = '';
       const d = await j(`https://en.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrsearch=${encodeURIComponent(q + hint)}&gsrlimit=6&prop=pageimages|description&piprop=thumbnail&pithumbsize=400`);
       return Object.values(d.query?.pages ?? {}).sort((a: any, b: any) => a.index - b.index)
         .map((p: any) => ({ title: p.title.replace(/ \([^)]*\)$/, ''), sub: p.description || '', image: p.thumbnail?.source ?? null }));

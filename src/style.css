@@ -115,3 +115,4 @@ button.hit:hover { border-color: var(--gold); }
 .hit small { color: var(--muted); font-size: 12px; }
 .hit.have { opacity: .7; justify-content: space-between; }
 .hit.plain span { color: var(--muted); }
+.danger { color: #ff8a80; box-shadow: inset 0 0 0 1px #ff8a80; }
