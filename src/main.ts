@@ -14,6 +14,10 @@ const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&a
 const shuffle = <T>(a: T[]) => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
 let session: Session | null = null, admin = false, voted = false;
+// Admin preview: view any phase without changing what everyone else sees.
+let preview = (() => { try { return sessionStorage.getItem('aw-preview') as Phase | null; } catch { return null; } })();
+const P = (): Phase => (admin && preview) || phase;
+let stopShow: (() => void) | null = null;
 let phase: Phase = 'closed', year = 2026, cats: Cat[] = [], entries: Entry[] = [];
 
 const live = (c: string) => entries.filter(e => e.category_id === c && !e.hidden && e.merged_into == null);
@@ -115,7 +119,7 @@ function nominate() {
 /* ---------- voting ---------- */
 type CatRun = { round: number[]; next: number[]; i: number; done: boolean };
 type VoteState = { ci: number; runs: Record<string, CatRun>; res: Match[] };
-const vKey = () => `aw-vote-${session?.user.id}`;
+const vKey = () => `aw-vote-${session?.user.id}${admin && preview ? '-preview' : ''}`;
 let V: VoteState;
 
 function startRun(c: string): CatRun { const ids = shuffle(live(c).map(e => e.id)); return { round: ids, next: [], i: 0, done: ids.length < 2 }; }
@@ -128,7 +132,7 @@ const roundName = (n: number) => n === 2 ? 'Final' : n <= 4 ? 'Semi-final' : n <
 
 function vote() {
   if (!session) return loginCard('Voting is open. Pick your favourites in quick head-to-head matchups.');
-  if (voted) return void (app.innerHTML = `<section class="hero"><h1>Your ballot is in</h1><p>Thanks for voting. Winners are revealed after the new year.</p></section>`);
+  if (voted && !(admin && preview)) return void (app.innerHTML = `<section class="hero"><h1>Your ballot is in</h1><p>Thanks for voting. Winners are revealed after the new year.</p></section>`);
   try { V = JSON.parse(localStorage.getItem(vKey()) || 'null'); } catch { V = null as any; }
   if (!V) V = { ci: 0, runs: {}, res: [] };
   const vc = cats.filter(c => live(c.id).length >= 2);
@@ -140,6 +144,7 @@ function vote() {
         <div class="row"><button class="gold" id="sub">Submit my ballot</button><button class="ghost" id="redo">Start over</button></div></section>`;
       $('#sub').onclick = async () => {
         ($('#sub') as HTMLButtonElement).disabled = true;
+        if (admin && preview) { localStorage.removeItem(vKey()); app.innerHTML = '<section class="hero"><h1>Preview ballot finished</h1><p>Nothing was submitted. Switch back to Voting to try again.</p></section>'; return; }
         const { error } = await sb.rpc('submit_ballot', { results: V.res });
         if (error) { alert(error.message); ($('#sub') as HTMLButtonElement).disabled = false; return; }
         localStorage.removeItem(vKey()); voted = true; vote();
@@ -185,7 +190,7 @@ async function adminView() {
   const phases: [Phase, string][] = [['closed', 'Closed'], ['nominate', 'Nominations'], ['vote', 'Voting'], ['results', 'Results']];
   app.innerHTML = `<section class="hero"><h1>Admin</h1>
     <div class="row">${phases.map(([p, l]) => `<button class="${p === phase ? 'gold' : 'ghost'}" data-p="${p}">${l}</button>`).join('')}</div>
-    <p class="muted">Current phase: <b>${phase}</b> · ${n ?? 0} ballots submitted · <a href="#present">Open presenter</a></p>
+    <p class="muted">Live phase: <b>${phase}</b> (what everyone sees) · Use "View as" at the bottom to preview any phase without changing it · ${n ?? 0} ballots submitted · <a href="#present">Open presenter</a></p>
     <p class="muted small">Tidy entries before you switch to Voting: the list people vote on is what's live at that moment.</p></section>
     <div class="grid">${cats.map(c => {
       const all = entries.filter(e => e.category_id === c.id);
@@ -251,9 +256,11 @@ async function present() {
   });
   S.push({ h: `<h1 class="mega">Thanks for voting</h1><p class="kicker">See you next year</p>` });
   const st = $('#stage'); let i = 0;
-  const paint = () => { const s = S[i]; st.style.backgroundImage = s.img ? `url("${encodeURI(s.img)}")` : ''; st.innerHTML = `<div class="slide">${s.h}</div><div class="count">${i + 1} / ${S.length}</div>`; };
+  const paint = () => { const s = S[i]; st.style.backgroundImage = s.img ? `url("${encodeURI(s.img)}")` : ''; st.innerHTML = `<div class="slide">${s.h}</div><div class="count">${i + 1} / ${S.length}</div><button class="ghost exit" id="sx">Exit</button>`; $('#sx').onclick = ev => { ev.stopPropagation(); exit(); }; };
   const go = (d: number) => { i = Math.max(0, Math.min(S.length - 1, i + d)); paint(); };
-  const exit = () => { st.hidden = true; removeEventListener('keydown', key); document.fullscreenElement && document.exitFullscreen(); location.hash = admin ? '#admin' : ''; };
+  const exit = () => { stop(); location.hash = admin ? '#admin' : ''; };
+  const stop = () => { st.hidden = true; st.innerHTML = ''; removeEventListener('keydown', key); stopShow = null; if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); };
+  stopShow = stop;
   const key = (e: KeyboardEvent) => { if (['ArrowRight', ' ', 'Enter'].includes(e.key)) { e.preventDefault(); go(1); } else if (e.key === 'ArrowLeft') go(-1); else if (e.key === 'Escape') exit(); };
   st.hidden = false; st.onclick = e => go(e.clientX < innerWidth / 3 ? -1 : 1); addEventListener('keydown', key);
   st.requestFullscreen?.().catch(() => {});
@@ -261,14 +268,32 @@ async function present() {
 }
 
 /* ---------- routing ---------- */
+function modeBar() {
+  let bar = document.getElementById('mode');
+  if (!admin) return bar?.remove();
+  if (!bar) { bar = document.createElement('div'); bar.id = 'mode'; document.body.append(bar); }
+  const cur = location.hash === '#admin' ? 'admin' : location.hash === '#present' ? 'present' : preview || 'live';
+  const opts: [string, string][] = [['live', `Live site (${phase})`], ['closed', 'Closed'], ['nominate', 'Nominations'], ['vote', 'Voting'], ['results', 'Results'], ['present', 'Presenter'], ['admin', 'Admin']];
+  bar.innerHTML = `<label for="modesel">View as</label><select id="modesel">${opts.map(([v, l]) => `<option value="${v}"${v === cur ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
+  (bar.querySelector('select') as HTMLSelectElement).onchange = ev => {
+    const v = (ev.target as HTMLSelectElement).value;
+    if (v === 'admin' || v === 'present') { location.hash = v; return; }
+    preview = v === 'live' ? null : v as Phase;
+    try { preview ? sessionStorage.setItem('aw-preview', preview) : sessionStorage.removeItem('aw-preview'); } catch { /* ignore */ }
+    if (location.hash) location.hash = ''; else route();
+  };
+}
+
 async function route() {
   header();
+  if (location.hash !== '#present') stopShow?.();
+  modeBar();
   const h = location.hash;
   try {
     if (h === '#admin') return await adminView();
     if (h === '#present') return await present();
     ({ closed: () => { app.innerHTML = `<section class="hero"><h1>The ${year} Awards</h1><p>Nominations open soon. Keep this link handy.</p></section>`; },
-       nominate, vote, results } as Record<Phase, () => unknown>)[phase]();
+       nominate, vote, results } as Record<Phase, () => unknown>)[P()]();
   } catch (e: any) { app.innerHTML = `<p>Something went wrong: ${esc(e.message)}</p>`; }
 }
 addEventListener('hashchange', route);
