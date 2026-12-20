@@ -1,10 +1,11 @@
 import { createClient, type Session } from '@supabase/supabase-js';
 import './style.css';
 import { rank } from './rank';
+import { search, SOURCES, type Hit } from './art';
 
 type Phase = 'closed' | 'nominate' | 'vote' | 'results';
-type Cat = { id: string; name: string; sort: number; image_url: string | null; subtitle: string | null; kind: 'text' | 'gif' };
-type Entry = { id: number; category_id: string; title: string; hidden: boolean; merged_into: number | null; media_url: string | null };
+type Cat = { id: string; name: string; sort: number; image_url: string | null; subtitle: string | null; kind: 'text' | 'gif'; source: string | null };
+type Entry = { id: number; category_id: string; title: string; hidden: boolean; merged_into: number | null; media_url: string | null; image_url: string | null };
 type Match = { w: number; l: number };
 
 const sb = createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY, { auth: { flowType: 'pkce' } });
@@ -46,7 +47,7 @@ async function gifUrl(raw: string): Promise<string> {
 const caption = (e: Entry) => e.media_url && (e.title === e.media_url || e.title.startsWith('gif:')) ? '' : e.title;
 function show(id: number, big = false) {
   const e = byId(id); if (!e) return '';
-  if (!e.media_url) return esc(e.title);
+  if (!e.media_url) return e.image_url ? `<span class="art${big ? ' big' : ''}"><img src="${esc(e.image_url)}" alt="" loading="lazy"><span>${esc(e.title)}</span></span>` : esc(e.title);
   const u = esc(e.media_url), cap = caption(e);
   const m = /\.(mp4|webm)(\?|$)/i.test(e.media_url) ? `<video src="${u}" autoplay loop muted playsinline></video>` : `<img src="${u}" alt="${esc(cap || 'GIF')}" loading="lazy">`;
   return `<span class="gif${big ? ' big' : ''}">${m}${cap ? `<span>${esc(cap)}</span>` : ''}</span>`;
@@ -54,12 +55,39 @@ function show(id: number, big = false) {
 const sub = (c: Cat) => c.subtitle ? `<p class="subt">${esc(c.subtitle)}</p>` : '';
 const addForm = (c: Cat, ph: string) => c.kind === 'gif'
   ? `<form data-c="${esc(c.id)}" class="gform"><input name="u" inputmode="url" placeholder="Paste a GIF link" required><input name="t" maxlength="80" placeholder="Caption (optional)"><button class="gold">Add</button></form>`
-  : `<form data-c="${esc(c.id)}"><input name="t" maxlength="80" placeholder="${ph}" list="dl-${esc(c.id)}" required><button class="gold">Add</button></form>`;
-async function addEntry(f: HTMLFormElement) {
+  : `<form data-c="${esc(c.id)}" class="sform"><div class="row0"><input name="t" maxlength="80" placeholder="${c.source && c.source !== 'none' ? 'Search to add a nominee' : ph}" autocomplete="off" required><button class="gold">Add</button></div><div class="sugg"></div></form>`;
+
+// Wires every add-entry form on the page: GIF links, plain titles, and search-with-cover-art.
+function wireForms(after: () => void) {
+  app.querySelectorAll<HTMLFormElement>('form[data-c]').forEach(f => {
+    const go = async (pick?: Hit) => { try { await addEntry(f, pick); } catch (e: any) { return alert(e.message); } await load(); after(); };
+    f.onsubmit = ev => { ev.preventDefault(); go(); };
+    const c = cats.find(x => x.id === f.dataset.c)!, box = f.querySelector('.sugg') as HTMLElement | null, inp = f.querySelector('input[name=t]') as HTMLInputElement;
+    if (!box || !c.source || c.source === 'none') return;
+    let t: number | undefined, seq = 0;
+    inp.oninput = () => {
+      clearTimeout(t); const q = inp.value.trim();
+      if (q.length < 2) { box.innerHTML = ''; return; }
+      t = window.setTimeout(async () => {
+        const my = ++seq, low = q.toLowerCase();
+        const have = live(c.id).filter(e => e.title.toLowerCase().includes(low)).slice(0, 3);
+        let hits: Hit[] = [];
+        try { hits = await search(c.source!, q); } catch { /* offline or blocked: typed title still works */ }
+        if (my !== seq) return;
+        box.innerHTML = have.map(e => `<div class="hit have">${show(e.id)}<small>Already nominated</small></div>`).join('') +
+          hits.map((h, i) => `<button type="button" class="hit" data-i="${i}">${h.image ? `<img src="${esc(h.image)}" alt="" loading="lazy">` : '<i></i>'}<span>${esc(h.title)}<small>${esc(h.sub)}</small></span></button>`).join('') +
+          `<button type="button" class="hit plain" data-i="-1"><i></i><span>Add "${esc(q)}" without a picture</span></button>`;
+        box.querySelectorAll<HTMLButtonElement>('button.hit').forEach(b => b.onclick = () => { const i = +b.dataset.i!; go(i < 0 ? undefined : hits[i]); });
+      }, 350);
+    };
+  });
+}
+async function addEntry(f: HTMLFormElement, pick?: Hit) {
   const c = cats.find(x => x.id === f.dataset.c)!, fd = new FormData(f);
   const t = String(fd.get('t') || '').trim().replace(/\s+/g, ' ');
   let row: Partial<Entry>;
   if (c.kind === 'gif') { const u = await gifUrl(String(fd.get('u') || '')); row = { category_id: c.id, title: t || 'gif:' + u.slice(-70), media_url: u }; }
+  else if (pick) row = { category_id: c.id, title: pick.title.slice(0, 80), image_url: pick.image };
   else { if (!t) return; row = { category_id: c.id, title: t }; }
   const { error } = await sb.from('entries').insert(row);
   if (error && error.code !== '23505') throw error;
@@ -107,13 +135,8 @@ function nominate() {
   app.innerHTML = `<section class="hero"><h1>Nominations are open</h1><p>Add anything <b>released in ${year}</b> that deserves a shot. Everything here goes into the head-to-head vote, so check the list before adding to avoid duplicates.</p></section>
     <div class="grid">${cats.map(c => `<section class="card"><h2>${esc(c.name)}</h2>${sub(c)}
       <ul class="list">${live(c.id).map(e => `<li>${show(e.id)}</li>`).join('') || '<li class="muted">No nominees yet</li>'}</ul>
-      ${addForm(c, 'Add a nominee')}
-      <datalist id="dl-${esc(c.id)}">${live(c.id).map(e => `<option value="${esc(e.title)}">`).join('')}</datalist></section>`).join('')}</div>`;
-  app.querySelectorAll<HTMLFormElement>('form').forEach(f => f.onsubmit = async ev => {
-    ev.preventDefault();
-    try { await addEntry(f); } catch (e: any) { return alert(e.message); }
-    await load(); nominate();
-  });
+      ${addForm(c, 'Add a nominee')}</section>`).join('')}</div>`;
+  wireForms(nominate);
 }
 
 /* ---------- voting ---------- */
@@ -198,10 +221,12 @@ async function adminView() {
         <input name="name" value="${esc(c.name)}" maxlength="60" aria-label="Category name" required>
         <input name="subtitle" value="${esc(c.subtitle)}" maxlength="140" placeholder="Subheading (optional)" aria-label="Subheading">
         <div class="row"><select name="kind" aria-label="Category type"><option value="text"${c.kind === 'text' ? ' selected' : ''}>Titles</option><option value="gif"${c.kind === 'gif' ? ' selected' : ''}>GIFs</option></select>
+        <select name="source" aria-label="Cover art lookup">${Object.entries(SOURCES).map(([v, l]) => `<option value="${v}"${(c.source || 'none') === v ? ' selected' : ''}>${l}</option>`).join('')}</select>
         <input name="sort" type="number" value="${c.sort}" aria-label="Order" style="width:80px"><button class="ghost">Save</button></div></form>
         <ul class="list adm">${all.map(e => `<li class="${e.hidden || e.merged_into ? 'off' : ''}">
         <span>${show(e.id)}${e.merged_into ? ` <small>→ ${esc(byId(e.merged_into)?.title)}</small>` : ''}${e.hidden ? ' <small>hidden</small>' : ''}</span>
         <button class="link" data-a="ren" data-id="${e.id}">Rename</button>
+        ${e.media_url ? '' : `<button class="link" data-a="img" data-id="${e.id}">Picture</button>`}
         <button class="link" data-a="hide" data-id="${e.id}">${e.hidden ? 'Unhide' : 'Hide'}</button>
         ${e.merged_into ? `<button class="link" data-a="unmerge" data-id="${e.id}">Unmerge</button>` : `<select data-a="merge" data-id="${e.id}" aria-label="Merge into"><option value="">Merge into…</option>${all.filter(o => o.id !== e.id && !o.merged_into).map(o => `<option value="${o.id}">${esc(caption(o) || o.media_url)}</option>`).join('')}</select>`}
       </li>`).join('') || '<li class="muted">No entries</li>'}</ul>
@@ -220,18 +245,15 @@ async function adminView() {
     });
     el.onclick = () => {
       if (el.dataset.a === 'ren') { const t = prompt(e.media_url ? 'New caption' : 'New title', caption(e))?.trim(); if (t) redo(sb.from('entries').update({ title: t }).eq('id', id)); }
+      if (el.dataset.a === 'img') { const u = prompt('Picture link (https://…). Leave empty to remove.', e.image_url || ''); if (u !== null) { if (u.trim() && !/^https:\/\/\S+$/.test(u.trim())) return alert('That needs to be an https:// link.'); redo(sb.from('entries').update({ image_url: u.trim() || null }).eq('id', id)); } }
       if (el.dataset.a === 'hide') redo(sb.from('entries').update({ hidden: !e.hidden }).eq('id', id));
       if (el.dataset.a === 'unmerge') redo(sb.from('entries').update({ merged_into: null }).eq('id', id));
     };
   });
-  app.querySelectorAll<HTMLFormElement>('form[data-c]').forEach(f => f.onsubmit = async ev => {
-    ev.preventDefault();
-    try { await addEntry(f); } catch (e: any) { return alert(e.message); }
-    await load(); adminView();
-  });
+  wireForms(adminView);
   app.querySelectorAll<HTMLFormElement>('form.catf').forEach(f => f.onsubmit = ev => {
     ev.preventDefault(); const d = new FormData(f);
-    redo(sb.from('categories').update({ name: String(d.get('name')).trim(), subtitle: String(d.get('subtitle')).trim() || null, kind: d.get('kind'), sort: +d.get('sort')! || 0 }).eq('id', f.dataset.cat!));
+    redo(sb.from('categories').update({ name: String(d.get('name')).trim(), subtitle: String(d.get('subtitle')).trim() || null, kind: d.get('kind'), source: d.get('source'), sort: +d.get('sort')! || 0 }).eq('id', f.dataset.cat!));
   });
   const nc = document.getElementById('newcat') as HTMLFormElement;
   nc.onsubmit = ev => {
