@@ -12,8 +12,18 @@ export async function search(source: string, q: string): Promise<Hit[]> {
   const e = encodeURIComponent(q);
   switch (source) {
     case 'album': {
-      const d = await j(`https://itunes.apple.com/search?term=${e}&entity=album&limit=6`);
-      return d.results.map((r: any) => ({ title: `${r.collectionName} — ${r.artistName}`, sub: yr(r.releaseDate), image: r.artworkUrl100?.replace('100x100bb', '600x600bb') ?? null }));
+      // Apple's album index misses some new releases that its song index has, so search both and merge.
+      const [al, so] = await Promise.all([
+        j(`https://itunes.apple.com/search?term=${e}&entity=album&limit=6`).catch(() => ({ results: [] })),
+        j(`https://itunes.apple.com/search?term=${e}&entity=song&limit=25`).catch(() => ({ results: [] })),
+      ]);
+      const seen = new Set<number>(), out: Hit[] = [];
+      for (const r of [...al.results, ...so.results]) {
+        if (!r.collectionId || seen.has(r.collectionId) || out.length >= 8) continue;
+        seen.add(r.collectionId);
+        out.push({ title: `${r.collectionName.replace(/ - (Single|EP)$/, '')} — ${r.artistName}`, sub: yr(r.releaseDate), image: r.artworkUrl100?.replace('100x100bb', '600x600bb') ?? null });
+      }
+      return out;
     }
     case 'anime': case 'manga': {
       const r = await fetch('https://graphql.anilist.co', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
