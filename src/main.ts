@@ -282,13 +282,24 @@ async function present() {
   if (!admin && phase !== 'results') { app.innerHTML = '<p>The show hasn\'t started yet.</p>'; return; }
   const R = await ranked();
   const S: { h: string; img?: string | null }[] = [{ h: `<p class="kicker">Welcome to</p><h1 class="mega">The ${year} Awards</h1>` }];
+  // Pieces for the slides: a cover (image or GIF) and a plain name, laid out separately so long titles can wrap and clamp.
+  const cover = (id: number) => { const e = byId(id); if (!e) return ''; const u = e.media_url || e.image_url; if (!u) return '';
+    return /\.(mp4|webm)(\?|$)/i.test(u) ? `<video src="${esc(u)}" autoplay loop muted playsinline></video>` : `<img src="${esc(u)}" alt="">`; };
+  const name = (id: number) => esc(byId(id) ? caption(byId(id)!) : '');
   R.forEach(({ cat, list }) => {
     if (!list.length) return;
-    const img = cat.image_url;
-    S.push({ img, h: `<p class="kicker">The nominees for</p><h1 class="mega">${esc(cat.name)}</h1>${sub(cat)}<ul class="noms">${shuffle(list).map(x => `<li>${show(x.id)}</li>`).join('')}</ul>` });
-    [2, 1].forEach(i => list[i] && S.push({ img, h: `<p class="kicker">${esc(cat.name)} · ${i === 2 ? 'Third' : 'Runner-up'}</p><h1 class="mega">${show(list[i].id, true)}</h1>` }));
+    const img = cat.image_url, gif = cat.kind === 'gif', max = gif ? 10 : 8;
+    // Nominees slide: the top `max` by votes, shuffled so the order gives nothing away.
+    const noms = shuffle(list.slice(0, max)), more = list.length - noms.length;
+    S.push({ img, h: `<p class="kicker">The nominees for</p><h1 class="ttl">${esc(cat.name)}</h1>${sub(cat)}
+      <ul class="noms${gif ? ' g' : ''}" style="--n:${noms.length}">${noms.map(x => `<li>${cover(x.id) ? `<div class="cv">${cover(x.id)}</div>` : ''}${name(x.id) ? `<span>${name(x.id)}</span>` : ''}</li>`).join('')}</ul>
+      ${more > 0 ? `<p class="subt">+ ${more} more nominee${more > 1 ? 's' : ''}</p>` : ''}` });
+    const place = (i: number, label: string, cls = '') => S.push({ img, h: `<p class="kicker">${esc(cat.name)} · ${label}</p>${cover(list[i].id) ? `<div class="hero-cv">${cover(list[i].id)}</div>` : ''}${name(list[i].id) ? `<h1 class="mega ${cls}">${name(list[i].id)}</h1>` : ''}` });
+    if (list[2]) place(2, 'Third');
+    if (list[1]) place(1, 'Runner-up');
     S.push({ img, h: `<p class="kicker">And the ${esc(cat.name)} goes to…</p>` });
-    S.push({ img, h: `<p class="kicker">${esc(cat.name)}</p><h1 class="mega gold-t">${show(list[0].id, true)}</h1><ol class="rank">${list.map(x => `<li><span>${show(x.id)}</span><small>${x.wins}–${x.losses}</small></li>`).join('')}</ol>` });
+    place(0, 'Winner', 'gold-t');
+    S.push({ img, h: `<p class="kicker">${esc(cat.name)} · Full results</p><ol class="final">${list.map(x => `<li>${cover(x.id) ? `<span class="th">${cover(x.id)}</span>` : ''}<span class="nm">${name(x.id) || 'GIF'}</span><small>${x.wins}–${x.losses}</small></li>`).join('')}</ol>` });
   });
   S.push({ h: `<h1 class="mega">Thanks for voting</h1><p class="kicker">See you next year</p>` });
   const st = $('#stage'); let i = 0;
@@ -298,7 +309,7 @@ async function present() {
   const stop = () => { st.hidden = true; st.innerHTML = ''; removeEventListener('keydown', key); stopShow = null; if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); };
   stopShow = stop;
   const key = (e: KeyboardEvent) => { if (['ArrowRight', ' ', 'Enter'].includes(e.key)) { e.preventDefault(); go(1); } else if (e.key === 'ArrowLeft') go(-1); else if (e.key === 'Escape') exit(); };
-  st.hidden = false; st.onclick = e => go(e.clientX < innerWidth / 3 ? -1 : 1); addEventListener('keydown', key);
+  st.hidden = false; st.onclick = e => { if ((e.target as HTMLElement).closest('.final')) return; go(e.clientX < innerWidth / 3 ? -1 : 1); }; addEventListener('keydown', key);
   st.requestFullscreen?.().catch(() => {});
   app.innerHTML = ''; paint();
 }
