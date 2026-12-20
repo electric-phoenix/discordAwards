@@ -4,8 +4,9 @@ A three-phase voting site for a Discord group: nominations, head-to-head voting 
 
 ## How it works
 - **Closed:** a holding page.
-- **Nominations:** logged-in people add titles per category. Existing entries are suggested as you type, and exact duplicates are ignored.
-- **Voting:** each voter plays a single-elimination bracket per category, so N entries take N−1 taps. They can pick "Can't decide" or skip a category. One submit at the end stores the ballot with **no user id**. A separate table records only *that* someone voted.
+- **Invite codes:** voters don't log in. Generate a code per friend on the admin page and DM them their link (`?invite=CODE`). A code works for nominating and for one ballot, and is never linked to the ballot. Only the admin logs in with Discord.
+- **Nominations:** people with a code add titles per category. Existing entries are suggested as you type, and exact duplicates are ignored.
+- **Voting:** each voter plays a single-elimination bracket per category, so N entries take N−1 taps. They can pick "Can't decide" or skip a category. They can undo picks or redo a category before submitting. One submit at the end stores the ballot with **no code and no timestamp**, and marks the code used.
 - **Results:** a public ranking page. Rankings use a Bradley-Terry model over every matchup from every ballot.
 - **Admin (`#admin`):** switch phases, rename, hide or unhide, merge or unmerge duplicates, and add entries.
 - **Presenter (`#present`):** full-screen awards-show slides. Click or press → to advance, ← to go back, Esc to exit.

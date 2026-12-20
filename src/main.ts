@@ -15,7 +15,11 @@ const app = $('#app');
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 const shuffle = <T>(a: T[]) => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
-let session: Session | null = null, admin = false, voted = false;
+let session: Session | null = null, admin = false;
+// Voters use a one-time invite code (from a DM'd link or typed in). It's never linked to their ballot.
+let code = (() => { try { return localStorage.getItem('aw-code') || ''; } catch { return ''; } })();
+let codeState: 'ok' | 'used' | 'invalid' | '' = '';
+const setCode = (c: string) => { code = c.trim().toUpperCase(); try { localStorage.setItem('aw-code', code); } catch { /* ignore */ } };
 // Admin preview: view any phase without changing what everyone else sees.
 let preview = (() => { try { return sessionStorage.getItem('aw-preview') as Phase | null; } catch { return null; } })();
 const P = (): Phase => (admin && preview) || phase;
@@ -86,16 +90,11 @@ function wireForms(after: () => void) {
 async function addEntry(f: HTMLFormElement, pick?: Hit) {
   const c = cats.find(x => x.id === f.dataset.c)!, fd = new FormData(f);
   const t = String(fd.get('t') || '').trim().replace(/\s+/g, ' ');
-  let row: Partial<Entry>;
-  if (c.kind === 'gif') { const u = await gifUrl(String(fd.get('u') || '')); row = { category_id: c.id, title: t || 'gif:' + u.slice(-70), media_url: u }; }
-  else {
-    const title = (pick ? pick.title : t).slice(0, 80); if (!title) return;
-    const { error } = await sb.rpc('nominate_entry', { c: c.id, t: title, img: pick?.image ?? null });
-    if (error) throw error;
-    return;
-  }
-  const { error } = await sb.from('entries').insert(row);
-  if (error && error.code !== '23505') throw error;
+  let args: { t: string; img?: string | null; media?: string | null };
+  if (c.kind === 'gif') { const u = await gifUrl(String(fd.get('u') || '')); args = { t: t || 'gif:' + u.slice(-70), media: u }; }
+  else { const title = (pick ? pick.title : t).slice(0, 80); if (!title) return; args = { t: title, img: pick?.image ?? null }; }
+  const { error } = await sb.rpc('nominate_entry', { code, c: c.id, ...args });
+  if (error) throw error;
 }
 
 async function load() {
@@ -107,12 +106,10 @@ async function load() {
   if (se) throw new Error(`Couldn't read settings (${se.message}). Check the database setup.`);
   phase = s?.phase ?? 'closed'; year = s?.year ?? 2026; cats = c ?? []; entries = e ?? [];
   if (session) {
-    const [{ data: a }, { data: v }] = await Promise.all([
-      sb.from('admins').select('user_id').eq('user_id', session.user.id).maybeSingle(),
-      sb.from('voters').select('user_id').eq('user_id', session.user.id).maybeSingle(),
-    ]);
-    admin = !!a; voted = !!v;
+    const { data: a } = await sb.from('admins').select('user_id').eq('user_id', session.user.id).maybeSingle();
+    admin = !!a;
   }
+  if (code) { const { data } = await sb.rpc('check_code', { code }); codeState = data ?? ''; }
   $('#title').textContent = `The ${year} Awards`;
   document.title = `The ${year} Awards`;
 }
@@ -121,22 +118,29 @@ function header() {
   const name = session?.user.user_metadata?.full_name || session?.user.user_metadata?.name;
   $('#who').innerHTML = session
     ? `${admin ? '<a href="#admin">Admin</a>' : ''}<span>${esc(name)}</span><button class="link" id="out">Log out</button>`
-    : '<button class="link" id="hli">Log in with Discord</button>';
+    : '<button class="link" id="hli">Admin</button>';
   const hl = document.getElementById('hli'); if (hl) hl.onclick = login;
   const o = document.getElementById('out'); if (o) o.onclick = async () => { await sb.auth.signOut(); location.reload(); };
 }
 
 const login = () => sb.auth.signInWithOAuth({ provider: 'discord', options: { redirectTo: location.origin + location.pathname } });
-function loginCard(what: string) {
+function codeCard(what: string) {
   app.innerHTML = `<section class="hero"><h1>The ${year} Awards</h1><p>${what}</p>
-    <button class="gold" id="li">Log in with Discord</button>
-    <p class="muted small">Login is only used to make sure everyone votes once. Your ballot is stored with no link to your account, so nobody can see who voted for what.</p></section>`;
-  $('#li').onclick = login;
+    <form id="cf" class="row" style="justify-content:center"><input id="ci" maxlength="12" placeholder="Invite code" autocomplete="off" style="max-width:220px;text-transform:uppercase" value="${esc(codeState === 'invalid' ? code : '')}"><button class="gold">Continue</button></form>
+    ${codeState === 'invalid' ? '<p class="small" style="color:#ff8a80">That code doesn\'t exist. Check the one you were sent.</p>' : ''}
+    <p class="muted small">No account needed. Your code is used once, and your ballot is never linked to it, so nobody can see who voted for what.</p></section>`;
+  ($('#cf') as HTMLFormElement).onsubmit = async ev => { ev.preventDefault(); setCode(($('#ci') as HTMLInputElement).value); await load(); route(); };
 }
+// Admins don't need a code to nominate; previews never need one.
+const needCode = (what: string, forVote = false) => {
+  if (admin && (preview || !forVote)) return false;
+  if (codeState === 'ok' || codeState === 'used') return false;
+  codeCard(what); return true;
+};
 
 /* ---------- nominations ---------- */
 function nominate() {
-  if (!session) return loginCard('Nominations are open. Add your favourite releases of the year.');
+  if (needCode('Nominations are open. Enter your invite code to add your favourite releases of the year.')) return;
   app.innerHTML = `<section class="hero"><h1>Nominations are open</h1><p>Add anything <b>released in ${year}</b> that deserves a shot. Everything here goes into the head-to-head vote, so check the list before adding to avoid duplicates.</p></section>
     <div class="grid">${cats.map(c => `<section class="card"><h2>${esc(c.name)}</h2>${sub(c)}
       <ul class="list">${live(c.id).map(e => `<li>${show(e.id)}</li>`).join('') || '<li class="muted">No nominees yet</li>'}</ul>
@@ -146,8 +150,8 @@ function nominate() {
 
 /* ---------- voting ---------- */
 type CatRun = { round: number[]; next: number[]; i: number; done: boolean };
-type VoteState = { ci: number; runs: Record<string, CatRun>; res: Match[] };
-const vKey = () => `aw-vote-${session?.user.id}${admin && preview ? '-preview' : ''}`;
+type VoteState = { ci: number; runs: Record<string, CatRun>; res: Match[]; hist?: string[] };
+const vKey = () => admin && preview ? 'aw-vote-preview' : `aw-vote-${code}`;
 let V: VoteState;
 
 function startRun(c: string): CatRun { const ids = shuffle(live(c).map(e => e.id)); return { round: ids, next: [], i: 0, done: ids.length < 2 }; }
@@ -159,40 +163,52 @@ function advance(r: CatRun, winner: number) {
 const roundName = (n: number) => n === 2 ? 'Final' : n <= 4 ? 'Semi-final' : n <= 8 ? 'Quarter-final' : `Round of ${n}`;
 
 function vote() {
-  if (!session) return loginCard('Voting is open. Pick your favourites in quick head-to-head matchups.');
-  if (voted && !(admin && preview)) return void (app.innerHTML = `<section class="hero"><h1>Your ballot is in</h1><p>Thanks for voting. Winners are revealed after the new year.</p></section>`);
+  if (needCode('Voting is open. Enter your invite code to pick your favourites in quick head-to-head matchups.', true)) return;
+  if (codeState === 'used' && !(admin && preview)) return void (app.innerHTML = `<section class="hero"><h1>Your ballot is in</h1><p>Thanks for voting. Winners are revealed after the new year.</p></section>`);
   try { V = JSON.parse(localStorage.getItem(vKey()) || 'null'); } catch { V = null as any; }
   if (!V) V = { ci: 0, runs: {}, res: [] };
   const vc = cats.filter(c => live(c.id).length >= 2);
   const save = () => { try { localStorage.setItem(vKey(), JSON.stringify(V)); } catch { /* ignore */ } };
+  // Undo: snapshot before every change.
+  const snap = () => { const { hist = [], ...rest } = V; V.hist = [...hist.slice(-200), JSON.stringify(rest)]; };
+  const undo = () => { const h = V.hist || []; const last = h.pop(); if (!last) return; V = { ...JSON.parse(last), hist: h }; save(); draw(); };
+  const catOf = (m: Match) => byId(m.w)?.category_id;
   const draw = () => {
     const c = vc[V.ci];
     if (!c) {
-      app.innerHTML = `<section class="hero"><h1>All done</h1><p>You made ${V.res.length} picks across ${vc.length} categories. Submit to lock in your ballot. You can't change it afterwards.</p>
-        <div class="row"><button class="gold" id="sub">Submit my ballot</button><button class="ghost" id="redo">Start over</button></div></section>`;
+      app.innerHTML = `<section class="hero"><h1>All done</h1><p>You made ${V.res.length} picks across ${vc.length} categories. Change anything you like below, then submit. You can't change it after submitting.</p>
+        <div class="row"><button class="gold" id="sub">Submit my ballot</button>${V.hist?.length ? '<button class="ghost" id="un">Undo last pick</button>' : ''}<button class="ghost" id="redo">Start over</button></div></section>
+        <ul class="list" style="max-width:560px;margin:0 auto">${vc.map((c, i) => { const k = V.res.filter(m => catOf(m) === c.id).length;
+          return `<li style="display:flex;align-items:center;gap:10px"><span style="flex:1">${esc(c.name)} <small class="muted">${k ? `${k} pick${k > 1 ? 's' : ''}` : 'skipped'}</small></span><button class="link" data-redo="${i}">Redo</button></li>`; }).join('')}</ul>`;
+      app.querySelectorAll<HTMLButtonElement>('[data-redo]').forEach(b => b.onclick = () => {
+        const i = +b.dataset.redo!, cid = vc[i].id; snap();
+        V.res = V.res.filter(m => catOf(m) !== cid); delete V.runs[cid]; V.ci = i; save(); draw();
+      });
+      document.getElementById('un')?.addEventListener('click', undo);
       $('#sub').onclick = async () => {
         ($('#sub') as HTMLButtonElement).disabled = true;
         if (admin && preview) { localStorage.removeItem(vKey()); app.innerHTML = '<section class="hero"><h1>Preview ballot finished</h1><p>Nothing was submitted. Switch back to Voting to try again.</p></section>'; return; }
-        const { error } = await sb.rpc('submit_ballot', { results: V.res });
+        const { error } = await sb.rpc('submit_ballot', { code, results: V.res });
         if (error) { alert(error.message); ($('#sub') as HTMLButtonElement).disabled = false; return; }
-        localStorage.removeItem(vKey()); voted = true; vote();
+        localStorage.removeItem(vKey()); codeState = 'used'; vote();
       };
       $('#redo').onclick = () => { V = { ci: 0, runs: {}, res: [] }; save(); draw(); };
       return;
     }
     const r = V.runs[c.id] ??= startRun(c.id);
-    if (r.done || r.round.length < 2) { r.done = true; V.ci++; save(); return draw(); }
+    if (r.done || r.round.length < 2) { r.done = true; V.ci = vc.findIndex((x, i) => i > V.ci && !V.runs[x.id]?.done); if (V.ci < 0) V.ci = vc.length; save(); return draw(); }
     const a = byId(r.round[r.i])!, b = byId(r.round[r.i + 1])!;
     app.innerHTML = `<section class="vote">
       <p class="muted">Category ${V.ci + 1} of ${vc.length} · ${roundName(r.round.length)}</p>
       <h1>${esc(c.name)}</h1>${sub(c)}
       <div class="vs"><button class="pick" data-w="${a.id}" data-l="${b.id}">${show(a.id)}</button><span>vs</span><button class="pick" data-w="${b.id}" data-l="${a.id}">${show(b.id)}</button></div>
-      <div class="row"><button class="ghost" id="idk">Can't decide</button><button class="ghost" id="skip">Skip category</button></div></section>`;
+      <div class="row">${V.hist?.length ? '<button class="ghost" id="un">Undo</button>' : ''}<button class="ghost" id="idk">Can't decide</button><button class="ghost" id="skip">Skip category</button></div></section>`;
+    document.getElementById('un')?.addEventListener('click', undo);
     app.querySelectorAll<HTMLButtonElement>('.pick').forEach(btn => btn.onclick = () => {
-      const w = +btn.dataset.w!, l = +btn.dataset.l!; V.res.push({ w, l }); advance(r, w); save(); draw();
+      const w = +btn.dataset.w!, l = +btn.dataset.l!; snap(); V.res.push({ w, l }); advance(r, w); save(); draw();
     });
-    $('#idk').onclick = () => { advance(r, Math.random() < .5 ? a.id : b.id); save(); draw(); };
-    $('#skip').onclick = () => { r.done = true; save(); draw(); };
+    $('#idk').onclick = () => { snap(); advance(r, Math.random() < .5 ? a.id : b.id); save(); draw(); };
+    $('#skip').onclick = () => { snap(); r.done = true; save(); draw(); };
   };
   draw();
 }
@@ -214,13 +230,20 @@ async function results() {
 /* ---------- admin ---------- */
 async function adminView() {
   if (!admin) { app.innerHTML = '<p>Admins only.</p>'; return; }
-  const { data: n } = await sb.rpc('voter_count');
+  const [{ data: n }, { data: codes }] = await Promise.all([sb.rpc('voter_count'), sb.from('codes').select('*').order('used').order('code')]);
+  const link = (k: string) => `${location.origin}${location.pathname}?invite=${k}`;
+  const unused = (codes ?? []).filter((k: any) => !k.used);
   const phases: [Phase, string][] = [['closed', 'Closed'], ['nominate', 'Nominations'], ['vote', 'Voting'], ['results', 'Results']];
   app.innerHTML = `<section class="hero"><h1>Admin</h1>
     <div class="row">${phases.map(([p, l]) => `<button class="${p === phase ? 'gold' : 'ghost'}" data-p="${p}">${l}</button>`).join('')}</div>
     <p class="muted">Live phase: <b>${phase}</b> (what everyone sees) · Use "View as" at the bottom to preview any phase without changing it · ${n ?? 0} ballots submitted · <a href="#present">Open presenter</a></p>
-    <div class="row"><button class="ghost danger" id="wipe">Delete all votes</button></div>
-    <p class="muted small">Tidy entries before you switch to Voting: the list people vote on is what's live at that moment.</p></section>
+    <p class="muted small">Tidy entries before you switch to Voting: the list people vote on is what's live at that moment.</p>
+    <div class="row"><button class="ghost danger" id="wipe">Delete all votes</button></div></section>
+    <section class="card" style="margin-bottom:16px"><h2>Invite codes</h2>
+    <p class="muted small">Send each friend their own link. A code works for nominating and for one ballot, and it's never linked to the ballot. ${(codes ?? []).length - unused.length} used · ${unused.length} unused.</p>
+    <form id="gen" class="row"><input name="n" type="number" min="1" max="200" value="5" style="width:100px" aria-label="How many codes"><button class="gold">Generate codes</button>${unused.length ? '<button type="button" class="ghost" id="cpall">Copy all unused links</button>' : ''}</form>
+    <ul class="list adm">${(codes ?? []).map((k: any) => `<li class="${k.used ? 'off' : ''}"><span><code>${esc(k.code)}</code> <small>${k.used ? 'voted' : ''}</small></span>${k.used ? '' : `<button class="link" data-copy="${esc(k.code)}">Copy link</button><button class="link" data-delcode="${esc(k.code)}">Delete</button>`}</li>`).join('')}</ul>
+</section>
     <div class="grid">${cats.map(c => {
       const all = entries.filter(e => e.category_id === c.id);
       return `<section class="card"><form class="catf" data-cat="${esc(c.id)}">
@@ -265,8 +288,13 @@ async function adminView() {
     };
   });
   wireForms(adminView);
+  const copy = async (t: string, b: HTMLElement) => { try { await navigator.clipboard.writeText(t); b.textContent = 'Copied'; } catch { prompt('Copy this:', t); } };
+  ($('#gen') as HTMLFormElement).onsubmit = async ev => { ev.preventDefault(); const k = +(new FormData(ev.target as HTMLFormElement).get('n') || 0); if (k > 0) redo(sb.rpc('generate_codes', { n: k })); };
+  document.getElementById('cpall')?.addEventListener('click', ev => copy(unused.map((k: any) => link(k.code)).join('\n'), ev.target as HTMLElement));
+  app.querySelectorAll<HTMLElement>('[data-copy]').forEach(b => b.onclick = () => copy(link(b.dataset.copy!), b));
+  app.querySelectorAll<HTMLElement>('[data-delcode]').forEach(b => b.onclick = () => { if (confirm('Delete this unused code?')) redo(sb.from('codes').delete().eq('code', b.dataset.delcode!)); });
   $('#wipe').onclick = async () => {
-    if (!confirm(`Delete all ${n ?? 0} ballots? Everyone will be able to vote again. This can't be undone.`)) return;
+    if (!confirm(`Delete all ${n ?? 0} ballots? Every code becomes usable again. This can't be undone.`)) return;
     if (prompt('Type DELETE to confirm') !== 'DELETE') return;
     const { error } = await sb.rpc('reset_votes'); if (error) return alert(error.message);
     adminView();
@@ -372,6 +400,8 @@ async function route() {
 }
 addEventListener('hashchange', route);
 (async () => {
+  const qc = new URLSearchParams(location.search).get('invite');
+  if (qc) { setCode(qc); history.replaceState(null, '', location.pathname + location.hash); }
   session = (await sb.auth.getSession()).data.session;
   try { await load(); } catch (e: any) { app.innerHTML = `<p>${esc(e.message)}</p>`; return; }
   route();
