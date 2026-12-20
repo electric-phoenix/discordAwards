@@ -125,3 +125,8 @@ button.hit:hover { border-color: var(--gold); }
 .hit.have { opacity: .7; justify-content: space-between; }
 .hit.plain span { color: var(--muted); }
 .danger { color: #ff8a80; box-shadow: inset 0 0 0 1px #ff8a80; }
+#stage .exit.mute { right: 110px; }
+.noms li { transition: transform .4s, opacity .4s; }
+.noms:has(li.on) li:not(.on) { opacity: .55; }
+.noms li.on { transform: scale(1.06); }
+.noms li.on .cv img { box-shadow: 0 0 0 3px var(--gold), 0 6px 24px rgba(0,0,0,.5); }

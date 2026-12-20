@@ -31,7 +31,8 @@ create table entries (
   hidden boolean not null default false,
   merged_into bigint references entries on delete set null,
   media_url text check (media_url is null or media_url ~* '^https://(media[0-9]*\.tenor\.com|media[0-9]*\.giphy\.com|i\.giphy\.com|i\.imgur\.com|[a-z0-9-]+\.klipy\.com)/'),
-  image_url text check (image_url is null or image_url ~ '^https://')
+  image_url text check (image_url is null or image_url ~ '^https://'),
+  audio_url text check (audio_url is null or audio_url ~ '^https://')
 );
 create unique index entries_unique_title on entries (category_id, lower(trim(title)));
 create unique index entries_unique_media on entries (category_id, media_url) where media_url is not null;

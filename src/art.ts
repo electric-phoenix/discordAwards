@@ -57,3 +57,23 @@ export async function search(source: string, q: string): Promise<Hit[]> {
     default: return [];
   }
 }
+
+// The 30-second Apple preview of an album's top song. Apple ranks popular tracks first in song search.
+// `song` picks a specific track instead (admin override). Album titles look like "Album — Artist".
+const clean = (s: string) => s.toLowerCase().replace(/ - (single|ep)$/, '').replace(/\s*[([].*?[)\]]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+export async function topSong(title: string, song?: string): Promise<string | null> {
+  const [album, artist = ''] = title.split(' — ');
+  const d = await j(`https://itunes.apple.com/search?term=${encodeURIComponent(`${song || album} ${artist}`)}&entity=song&limit=50`);
+  const a = clean(album), ar = clean(artist);
+  const ok = (r: any) => r.previewUrl && (!ar || clean(r.artistName).includes(ar) || ar.includes(clean(r.artistName)));
+  const hit = song
+    ? d.results.find((r: any) => ok(r) && clean(r.trackName).includes(clean(song)))
+    : d.results.find((r: any) => ok(r) && clean(r.collectionName) === a) || d.results.find((r: any) => ok(r) && clean(r.collectionName).startsWith(a));
+  if (hit || song) return hit?.previewUrl ?? null;
+  // Fallback: find the album itself and take its first track that has a preview.
+  const al = await j(`https://itunes.apple.com/search?term=${encodeURIComponent(`${album} ${artist}`)}&entity=album&limit=10`);
+  const c = al.results.find((r: any) => clean(r.collectionName) === a) || al.results.find((r: any) => clean(r.collectionName).startsWith(a));
+  if (!c) return null;
+  const tr = await j(`https://itunes.apple.com/lookup?id=${c.collectionId}&entity=song`);
+  return tr.results.find((r: any) => r.wrapperType === 'track' && r.previewUrl)?.previewUrl ?? null;
+}

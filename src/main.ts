@@ -1,11 +1,11 @@
 import { createClient, type Session } from '@supabase/supabase-js';
 import './style.css';
 import { rank } from './rank';
-import { search, setImdb, SOURCES, type Hit } from './art';
+import { search, setImdb, topSong, SOURCES, type Hit } from './art';
 
 type Phase = 'closed' | 'nominate' | 'vote' | 'results';
 type Cat = { id: string; name: string; sort: number; image_url: string | null; subtitle: string | null; kind: 'text' | 'gif'; source: string | null };
-type Entry = { id: number; category_id: string; title: string; hidden: boolean; merged_into: number | null; media_url: string | null; image_url: string | null };
+type Entry = { id: number; category_id: string; title: string; hidden: boolean; merged_into: number | null; media_url: string | null; image_url: string | null; audio_url: string | null };
 type Match = { w: number; l: number };
 
 const sb = createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY, { auth: { flowType: 'pkce' } });
@@ -233,6 +233,7 @@ async function adminView() {
         <span>${show(e.id)}${e.merged_into ? ` <small>→ ${esc(byId(e.merged_into)?.title)}</small>` : ''}${e.hidden ? ' <small>hidden</small>' : ''}</span>
         <button class="link" data-a="ren" data-id="${e.id}">Rename</button>
         ${e.media_url ? '' : `<button class="link" data-a="img" data-id="${e.id}">Picture</button>`}
+        ${c.source === 'album' ? `<button class="link" data-a="song" data-id="${e.id}">${e.audio_url ? 'Song ✓' : 'Song'}</button>` : ''}
         <button class="link" data-a="del" data-id="${e.id}">Delete</button>
         <button class="link" data-a="hide" data-id="${e.id}">${e.hidden ? 'Unhide' : 'Hide'}</button>
         ${e.merged_into ? `<button class="link" data-a="unmerge" data-id="${e.id}">Unmerge</button>` : `<select data-a="merge" data-id="${e.id}" aria-label="Merge into"><option value="">Merge into…</option>${all.filter(o => o.id !== e.id && !o.merged_into).map(o => `<option value="${o.id}">${esc(caption(o) || o.media_url)}</option>`).join('')}</select>`}
@@ -254,6 +255,11 @@ async function adminView() {
       if (el.dataset.a === 'ren') { const t = prompt(e.media_url ? 'New caption' : 'New title', caption(e))?.trim(); if (t) redo(sb.from('entries').update({ title: t }).eq('id', id)); }
       if (el.dataset.a === 'img') { const u = prompt('Picture link (https://…). Leave empty to remove.', e.image_url || ''); if (u !== null) { if (u.trim() && !/^https:\/\/\S+$/.test(u.trim())) return alert('That needs to be an https:// link.'); redo(sb.from('entries').update({ image_url: u.trim() || null }).eq('id', id)); } }
       if (el.dataset.a === 'del' && confirm(`Delete "${caption(e) || 'this GIF'}" for good? Votes it already received are dropped too. Hide it instead if you might want it back.`)) redo(sb.from('entries').delete().eq('id', id));
+      if (el.dataset.a === 'song') {
+        const q = prompt('Song to preview for this album (leave empty to go back to the automatic pick):', ''); if (q === null) return;
+        if (!q.trim()) return redo(sb.from('entries').update({ audio_url: null }).eq('id', id));
+        topSong(e.title, q.trim()).then(u => u ? redo(sb.from('entries').update({ audio_url: u }).eq('id', id)) : alert("Couldn't find that song on Apple Music for this artist."));
+      }
       if (el.dataset.a === 'hide') redo(sb.from('entries').update({ hidden: !e.hidden }).eq('id', id));
       if (el.dataset.a === 'unmerge') redo(sb.from('entries').update({ merged_into: null }).eq('id', id));
     };
@@ -281,20 +287,26 @@ async function adminView() {
 async function present() {
   if (!admin && phase !== 'results') { app.innerHTML = '<p>The show hasn\'t started yet.</p>'; return; }
   const R = await ranked();
-  const S: { h: string; img?: string | null }[] = [{ h: `<p class="kicker">Welcome to</p><h1 class="mega">The ${year} Awards</h1>` }];
+  const S: { h: string; img?: string | null; audio?: { id: number; url: string }[] }[] = [{ h: `<p class="kicker">Welcome to</p><h1 class="mega">The ${year} Awards</h1>` }];
   // Pieces for the slides: a cover (image or GIF) and a plain name, laid out separately so long titles can wrap and clamp.
   const cover = (id: number) => { const e = byId(id); if (!e) return ''; const u = e.media_url || e.image_url; if (!u) return '';
     return /\.(mp4|webm)(\?|$)/i.test(u) ? `<video src="${esc(u)}" autoplay loop muted playsinline></video>` : `<img src="${esc(u)}" alt="">`; };
   const name = (id: number) => esc(byId(id) ? caption(byId(id)!) : '');
+  // Album categories: find each entry's song clip (stored override first, else Apple's top song).
+  const clip = new Map<number, string>();
+  await Promise.all(R.filter(r => r.cat.source === 'album').flatMap(r => r.list.slice(0, 10)).map(async x => {
+    const e = byId(x.id)!; const u = e.audio_url || await topSong(e.title).catch(() => null); if (u) clip.set(x.id, u);
+  }));
+  const au = (...ids: number[]) => ids.filter(id => clip.has(id)).map(id => ({ id, url: clip.get(id)! }));
   R.forEach(({ cat, list }) => {
     if (!list.length) return;
     const img = cat.image_url, gif = cat.kind === 'gif', max = gif ? 10 : 8;
     // Nominees slide: the top `max` by votes, shuffled so the order gives nothing away.
     const noms = shuffle(list.slice(0, max)), more = list.length - noms.length;
-    S.push({ img, h: `<p class="kicker">The nominees for</p><h1 class="ttl">${esc(cat.name)}</h1>${sub(cat)}
-      <ul class="noms${gif ? ' g' : ''}" style="--n:${noms.length}">${noms.map(x => `<li>${cover(x.id) ? `<div class="cv">${cover(x.id)}</div>` : ''}${name(x.id) ? `<span>${name(x.id)}</span>` : ''}</li>`).join('')}</ul>
+    S.push({ img, audio: au(...noms.map(x => x.id)), h: `<p class="kicker">The nominees for</p><h1 class="ttl">${esc(cat.name)}</h1>${sub(cat)}
+      <ul class="noms${gif ? ' g' : ''}" style="--n:${noms.length}">${noms.map(x => `<li data-id="${x.id}">${cover(x.id) ? `<div class="cv">${cover(x.id)}</div>` : ''}${name(x.id) ? `<span>${name(x.id)}</span>` : ''}</li>`).join('')}</ul>
       ${more > 0 ? `<p class="subt">+ ${more} more nominee${more > 1 ? 's' : ''}</p>` : ''}` });
-    const place = (i: number, label: string, cls = '') => S.push({ img, h: `<p class="kicker">${esc(cat.name)} · ${label}</p>${cover(list[i].id) ? `<div class="hero-cv">${cover(list[i].id)}</div>` : ''}${name(list[i].id) ? `<h1 class="mega ${cls}">${name(list[i].id)}</h1>` : ''}` });
+    const place = (i: number, label: string, cls = '') => S.push({ img, audio: au(list[i].id), h: `<p class="kicker">${esc(cat.name)} · ${label}</p>${cover(list[i].id) ? `<div class="hero-cv">${cover(list[i].id)}</div>` : ''}${name(list[i].id) ? `<h1 class="mega ${cls}">${name(list[i].id)}</h1>` : ''}` });
     if (list[2]) place(2, 'Third');
     if (list[1]) place(1, 'Runner-up');
     S.push({ img, h: `<p class="kicker">And the ${esc(cat.name)} goes to…</p>` });
@@ -303,10 +315,25 @@ async function present() {
   });
   S.push({ h: `<h1 class="mega">Thanks for voting</h1><p class="kicker">See you next year</p>` });
   const st = $('#stage'); let i = 0;
-  const paint = () => { const s = S[i]; st.style.backgroundImage = s.img ? `url("${encodeURI(s.img)}")` : ''; st.innerHTML = `<div class="slide">${s.h}</div><div class="count">${i + 1} / ${S.length}</div><button class="ghost exit" id="sx">Exit</button>`; $('#sx').onclick = ev => { ev.stopPropagation(); exit(); }; };
+  // One audio element; clips fade in and out. The nominee slide cycles through each album's clip.
+  const A = new Audio(); A.loop = true; let muted = false, fadeT = 0, cycT = 0, playing = '';
+  const fade = (to: number, then?: () => void) => { clearInterval(fadeT); fadeT = window.setInterval(() => {
+    const v = A.volume + (to > A.volume ? .08 : -.08); if (Math.abs(to - A.volume) <= .08) { A.volume = to; clearInterval(fadeT); then?.(); } else A.volume = Math.max(0, Math.min(1, v)); }, 40); };
+  const playUrl = (u: string) => { if (u === playing) return; playing = u; fade(0, () => { A.src = u; A.volume = 0; A.play().then(() => fade(muted ? 0 : .9)).catch(() => {}); }); };
+  const audioFor = (s: typeof S[number]) => {
+    clearInterval(cycT); st.querySelectorAll('.noms li.on').forEach(li => li.classList.remove('on'));
+    const list = s.audio || [];
+    if (!list.length) { playing = ''; fade(0, () => A.pause()); return; }
+    let k = 0; const step = () => { const c = list[k++ % list.length]; playUrl(c.url);
+      st.querySelectorAll('.noms li').forEach(li => li.classList.toggle('on', (li as HTMLElement).dataset.id === String(c.id))); };
+    step(); if (list.length > 1) cycT = window.setInterval(step, 8000);
+  };
+  const paint = () => { const s = S[i]; st.style.backgroundImage = s.img ? `url("${encodeURI(s.img)}")` : ''; st.innerHTML = `<div class="slide">${s.h}</div><div class="count">${i + 1} / ${S.length}</div><button class="ghost exit" id="sx">Exit</button>${clip.size ? `<button class="ghost exit mute" id="sm">${muted ? 'Unmute' : 'Mute'}</button>` : ''}`; $('#sx').onclick = ev => { ev.stopPropagation(); exit(); };
+    const sm = document.getElementById('sm'); if (sm) sm.onclick = ev => { ev.stopPropagation(); muted = !muted; sm.textContent = muted ? 'Unmute' : 'Mute'; fade(muted ? 0 : .9); };
+    audioFor(s); };
   const go = (d: number) => { i = Math.max(0, Math.min(S.length - 1, i + d)); paint(); };
   const exit = () => { stop(); location.hash = admin ? '#admin' : ''; };
-  const stop = () => { st.hidden = true; st.innerHTML = ''; removeEventListener('keydown', key); stopShow = null; if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); };
+  const stop = () => { clearInterval(cycT); clearInterval(fadeT); A.pause(); A.src = ''; playing = ''; st.hidden = true; st.innerHTML = ''; removeEventListener('keydown', key); stopShow = null; if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); };
   stopShow = stop;
   const key = (e: KeyboardEvent) => { if (['ArrowRight', ' ', 'Enter'].includes(e.key)) { e.preventDefault(); go(1); } else if (e.key === 'ArrowLeft') go(-1); else if (e.key === 'Escape') exit(); };
   st.hidden = false; st.onclick = e => { if ((e.target as HTMLElement).closest('.final')) return; go(e.clientX < innerWidth / 3 ? -1 : 1); }; addEventListener('keydown', key);
