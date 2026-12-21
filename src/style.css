@@ -144,3 +144,4 @@ button.hit:hover { border-color: var(--gold); }
 .noms:has(li.on) li:not(.on) { opacity: .55; }
 .noms li.on { transform: scale(1.06); }
 .noms li.on .cv img { box-shadow: 0 0 0 3px var(--gold), 0 6px 24px rgba(0,0,0,.5); }
+.sent { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); margin-right: 8px; } .sent input { width: 18px; min-height: 18px; height: 18px; }

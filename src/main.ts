@@ -240,9 +240,9 @@ async function adminView() {
     <p class="muted small">Tidy entries before you switch to Voting: the list people vote on is what's live at that moment.</p>
     <div class="row"><button class="ghost danger" id="wipe">Delete all votes</button></div></section>
     <section class="card" style="margin-bottom:16px"><h2>Invite codes</h2>
-    <p class="muted small">Send each friend their own link. A code works for nominating and for one ballot, and it's never linked to the ballot. ${(codes ?? []).length - unused.length} used · ${unused.length} unused.</p>
+    <p class="muted small">Send each friend their own link. A code works for nominating and for one ballot, and it's never linked to the ballot. ${(codes ?? []).filter((k: any) => k.sent).length} sent · ${(codes ?? []).length - unused.length} used · ${unused.length} unused.</p>
     <form id="gen" class="row"><input name="n" type="number" min="1" max="200" value="5" style="width:100px" aria-label="How many codes"><button class="gold">Generate codes</button>${unused.length ? '<button type="button" class="ghost" id="cpall">Copy all unused links</button>' : ''}</form>
-    <ul class="list adm">${(codes ?? []).map((k: any) => `<li class="${k.used ? 'off' : ''}"><span><code>${esc(k.code)}</code> <small>${k.used ? 'voted' : ''}</small></span>${k.used ? '' : `<button class="link" data-copy="${esc(k.code)}">Copy link</button><button class="link" data-delcode="${esc(k.code)}">Delete</button>`}</li>`).join('')}</ul>
+    <ul class="list adm">${(codes ?? []).map((k: any) => `<li class="${k.used ? 'off' : ''}"><label class="sent"><input type="checkbox" data-sent="${esc(k.code)}"${k.sent ? ' checked' : ''}> Sent</label><span><code>${esc(k.code)}</code> <small>${k.used ? 'voted' : ''}</small></span>${k.used ? '' : `<button class="link" data-copy="${esc(k.code)}">Copy link</button><button class="link" data-delcode="${esc(k.code)}">Delete</button>`}</li>`).join('')}</ul>
 </section>
     <div class="grid">${cats.map(c => {
       const all = entries.filter(e => e.category_id === c.id);
@@ -292,6 +292,10 @@ async function adminView() {
   ($('#gen') as HTMLFormElement).onsubmit = async ev => { ev.preventDefault(); const k = +(new FormData(ev.target as HTMLFormElement).get('n') || 0); if (k > 0) redo(sb.rpc('generate_codes', { n: k })); };
   document.getElementById('cpall')?.addEventListener('click', ev => copy(unused.map((k: any) => link(k.code)).join('\n'), ev.target as HTMLElement));
   app.querySelectorAll<HTMLElement>('[data-copy]').forEach(b => b.onclick = () => copy(link(b.dataset.copy!), b));
+  app.querySelectorAll<HTMLInputElement>('[data-sent]').forEach(cb => cb.onchange = async () => {
+    const { error } = await sb.from('codes').update({ sent: cb.checked }).eq('code', cb.dataset.sent!);
+    if (error) { cb.checked = !cb.checked; alert(error.message); }
+  });
   app.querySelectorAll<HTMLElement>('[data-delcode]').forEach(b => b.onclick = () => { if (confirm('Delete this unused code?')) redo(sb.from('codes').delete().eq('code', b.dataset.delcode!)); });
   $('#wipe').onclick = async () => {
     if (!confirm(`Delete all ${n ?? 0} ballots? Every code becomes usable again. This can't be undone.`)) return;

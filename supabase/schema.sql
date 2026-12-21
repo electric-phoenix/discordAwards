@@ -258,3 +258,5 @@ drop table if exists voters;
 
 -- Finally, remove stored Discord accounts for everyone except admins (you).
 -- delete from auth.users where id not in (select user_id from admins);
+-- Purely additive: existing codes, links and ballots are untouched, and voting never reads this column.
+alter table codes add column if not exists sent boolean not null default false;
